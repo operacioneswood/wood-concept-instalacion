@@ -141,30 +141,23 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
   // Registra los cambios de días / fechas de inicio con el efecto en la fecha de fin estimada.
   _logSchedule(op, rowBefore, saved, fields) {
     if (!op || !saved) return;
-    const f = d => this._fmtShort(d);
     const before = this._scheduleDates(op, rowBefore);
     const after  = this._scheduleDates(op, saved);
-    const retFin = (dates, row) => {
-      const d = row?.dias_retoques ?? this._DEFAULT_DIAS_RETOQUES;
-      return d > 0 ? this._addBusinessDays(dates.retStart, d) : null;
-    };
-    const retBefore = retFin(before, rowBefore), retAfter = retFin(after, saved);
-    const finTxt = (a, b) => (a && b) ? `fin est. ${f(a)} → ${f(b)}` : (b ? `fin est. ${f(b)}` : null);
+    // Fin de instalación: "sin tiempo" (sin fecha) se registra como vacío.
+    const finIso = (row, dates) => (row?.fecha_fin_plan || (row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS) > 0) ? this._isoDate(dates.finish) : null;
+    const retIso = dates => dates.retFinish ? this._isoDate(dates.retFinish) : null;
 
-    if (fields.dias_estimados !== undefined && (rowBefore?.dias_estimados ?? null) !== saved.dias_estimados) {
-      const prev = rowBefore?.dias_estimados ?? null;
-      this._log(op.id, 'dias_estimados', prev, saved.dias_estimados,
-        prev === null ? `inicio ${f(after.start)} · fin est. ${f(after.finish)}` : finTxt(before.finish, after.finish));
-    }
-    if (fields.dias_retoques !== undefined && (rowBefore?.dias_retoques ?? 0) !== (saved.dias_retoques ?? 0)) {
-      this._log(op.id, 'dias_retoques', rowBefore?.dias_retoques ?? 0, saved.dias_retoques ?? 0,
-        (rowBefore?.dias_retoques ?? 0) === 0 && retAfter ? `inicio ${f(after.retStart)} · fin est. ${f(retAfter)}` : finTxt(retBefore, retAfter));
-    }
     if (fields.fecha_inicio_plan !== undefined && this._isoDate(before.start) !== this._isoDate(after.start)) {
-      this._log(op.id, 'fecha_inicio_plan', this._isoDate(before.start), this._isoDate(after.start), finTxt(before.finish, after.finish));
+      this._log(op.id, 'fecha_inicio_plan', this._isoDate(before.start), this._isoDate(after.start));
     }
-    if (fields.fecha_inicio_retoques !== undefined && retAfter && this._isoDate(before.retStart) !== this._isoDate(after.retStart)) {
-      this._log(op.id, 'fecha_inicio_retoques', this._isoDate(before.retStart), this._isoDate(after.retStart), finTxt(retBefore, retAfter));
+    if (fields.fecha_fin_plan !== undefined) {
+      this._log(op.id, 'fecha_fin_plan', finIso(rowBefore, before), finIso(saved, after));
+    }
+    if (fields.fecha_inicio_retoques !== undefined && after.retFinish && this._isoDate(before.retStart) !== this._isoDate(after.retStart)) {
+      this._log(op.id, 'fecha_inicio_retoques', this._isoDate(before.retStart), this._isoDate(after.retStart));
+    }
+    if (fields.fecha_fin_retoques !== undefined) {
+      this._log(op.id, 'fecha_fin_retoques', retIso(before), retIso(after));
     }
   },
 
@@ -325,16 +318,42 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
   },
 
   // Fechas vigentes de una OP (las mismas que usa el cronograma).
+  //
+  // El cronograma ahora se maneja con FECHAS (inicio y fin de instalación,
+  // inicio y fin de retoques). El fin sale de fecha_fin_plan / fecha_fin_retoques;
+  // las filas guardadas antes solo tienen días y de ahí se calcula el fin.
   _scheduleDates(op, row) {
     const start  = this._planStart(op, row, new Date()); start.setHours(12, 0, 0, 0);
-    const finish = this._addBusinessDays(start, row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS);
-    return { start, finish, retStart: this._retoquesStart(row, finish) };
+    const finish = row?.fecha_fin_plan
+      ? this._parseIso(row.fecha_fin_plan)
+      : this._addBusinessDays(start, row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS);
+    const retStart = this._retoquesStart(row, finish);
+    const diasRet  = row?.dias_retoques ?? this._DEFAULT_DIAS_RETOQUES;
+    const retFinish = row?.fecha_fin_retoques
+      ? this._parseIso(row.fecha_fin_retoques)
+      : (diasRet > 0 ? this._addBusinessDays(retStart, diasRet) : null);
+    return { start, finish, retStart, retFinish };
   },
 
-  // Guarda días y/o fechas de inicio. Al guardar por primera vez, deja
-  // guardadas también las fechas de inicio vigentes (instalación y
-  // retoques) para que no se corran al cambiar los días. Si las columnas
-  // aún no existen en Supabase guarda lo demás igual y avisa una vez.
+  // Días hábiles (lun–vie) entre dos fechas: cuenta desde el día siguiente a "a" hasta "b" inclusive.
+  // Se sigue guardando en dias_estimados / dias_retoques para que lo anterior (y los informes) lo lean igual.
+  _bizDaysBetween(a, b) {
+    const d = new Date(a); d.setHours(12, 0, 0, 0);
+    const e = new Date(b); e.setHours(12, 0, 0, 0);
+    let n = 0;
+    while (d < e) {
+      d.setDate(d.getDate() + 1);
+      const w = d.getDay();
+      if (w !== 0 && w !== 6) n++;
+    }
+    return n;
+  },
+
+  // Guarda fechas del cronograma. Las fechas quedan fijas: al guardar por
+  // primera vez se guardan también las vigentes (inicio y fin de instalación,
+  // inicio y fin de retoques) para que nada se corra solo. Por compatibilidad
+  // también se guardan los días hábiles equivalentes. Si las columnas nuevas
+  // aún no existen en Supabase guarda los días igual y avisa una vez.
   async _saveSchedule(opId, fields) {
     const op  = this._ops.find(o => o.id === opId);
     const row = this._installRow(opId);
@@ -342,23 +361,61 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     const auto = [];
     if (op) {
       const cur = this._scheduleDates(op, row);
+      const iso = d => this._isoDate(d);
+
+      // Inicio
       if (payload.fecha_inicio_plan === undefined && !row?.fecha_inicio_plan) {
-        payload.fecha_inicio_plan = this._isoDate(cur.start); auto.push('fecha_inicio_plan');
+        payload.fecha_inicio_plan = iso(cur.start); auto.push('fecha_inicio_plan');
       }
-      const diasRet = payload.dias_retoques ?? row?.dias_retoques ?? this._DEFAULT_DIAS_RETOQUES;
-      if (payload.fecha_inicio_retoques === undefined && !row?.fecha_inicio_retoques && diasRet > 0) {
-        payload.fecha_inicio_retoques = this._isoDate(cur.retStart); auto.push('fecha_inicio_retoques');
+      const S = this._parseIso(payload.fecha_inicio_plan || iso(cur.start));
+
+      // Fin de instalación (sin fecha = sin tiempo estipulado)
+      const sinTiempo = !row?.fecha_fin_plan && (row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS) === 0;
+      const finEnviado = payload.fecha_fin_plan;           // undefined = el usuario no lo tocó
+      let F;
+      if (finEnviado !== undefined) F = finEnviado ? this._parseIso(finEnviado) : null;
+      else F = sinTiempo ? null : cur.finish;
+      if (F && F < S) F = new Date(S);                      // el fin no puede ser antes del inicio
+      if (F) {
+        if (finEnviado === undefined && !row?.fecha_fin_plan) auto.push('fecha_fin_plan');
+        payload.fecha_fin_plan  = iso(F);
+        payload.dias_estimados  = this._bizDaysBetween(S, F);
+      } else if (finEnviado !== undefined) {
+        payload.fecha_fin_plan = null;
+        payload.dias_estimados = 0;
+      }
+
+      // Retoques
+      const tieneRet  = !!row?.fecha_fin_retoques || (row?.dias_retoques ?? this._DEFAULT_DIAS_RETOQUES) > 0;
+      const retEnviado = payload.fecha_fin_retoques;
+      const retActiva = retEnviado !== undefined ? !!retEnviado : tieneRet;
+      if (retActiva) {
+        const RS = payload.fecha_inicio_retoques ? this._parseIso(payload.fecha_inicio_retoques)
+                 : (tieneRet ? cur.retStart : (F ? new Date(F) : new Date(cur.finish)));
+        let RF = retEnviado ? this._parseIso(retEnviado) : (tieneRet && cur.retFinish ? cur.retFinish : new Date(RS));
+        if (RF < RS) RF = new Date(RS);
+        if (payload.fecha_inicio_retoques === undefined && !row?.fecha_inicio_retoques) {
+          payload.fecha_inicio_retoques = iso(RS); auto.push('fecha_inicio_retoques');
+        }
+        if (retEnviado === undefined && !row?.fecha_fin_retoques) auto.push('fecha_fin_retoques');
+        payload.fecha_fin_retoques = iso(RF);
+        payload.dias_retoques      = this._bizDaysBetween(RS, RF);
+      } else if (retEnviado !== undefined) {
+        payload.fecha_fin_retoques = null;
+        payload.dias_retoques      = 0;
       }
     }
     let saved;
     try {
       saved = await DB.upsertInstalacionOp(payload);
     } catch (e) {
-      if (!auto.length) throw e;
+      const nuevas = ['fecha_fin_plan', 'fecha_fin_retoques'];
+      if (!auto.length && !nuevas.some(k => payload[k] !== undefined)) throw e;
       auto.forEach(k => delete payload[k]);
+      nuevas.forEach(k => delete payload[k]);
       if (!this._warnedCols) {
         this._warnedCols = true;
-        alert('Los días se guardaron, pero para que las fechas del cronograma queden fijas falta crear las columnas fecha_inicio_plan y fecha_inicio_retoques en Supabase (SQL pendiente).');
+        alert('Se guardó con días hábiles aproximados, pero para que las fechas de fin del cronograma queden exactas falta crear las columnas fecha_fin_plan y fecha_fin_retoques en Supabase (SQL pendiente).');
       }
       saved = await DB.upsertInstalacionOp(payload);
     }
@@ -373,23 +430,19 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     let lastFinish = today;
     for (const op of projOps) {
       if (op.status === 'completo') { done.push(op); continue; }
-      const row          = this._installRow(op.id);
-      const dias         = row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS;
-      const diasRetoques = row?.dias_retoques  ?? this._DEFAULT_DIAS_RETOQUES;
+      const row = this._installRow(op.id);
+      const { start, finish, retStart, retFinish } = this._scheduleDates(op, row);
 
-      const start  = this._planStart(op, row, today);
-      start.setHours(12, 0, 0, 0);
-      const finish = this._addBusinessDays(start, dias);
-
-      let retoquesStart = null, retoquesFinish = null;
-      if (diasRetoques > 0) {
-        retoquesStart  = this._retoquesStart(row, finish);
-        retoquesFinish = this._addBusinessDays(retoquesStart, diasRetoques);
-      }
+      const retoquesStart  = retFinish ? retStart : null;
+      const retoquesFinish = retFinish || null;
+      const dias           = this._bizDaysBetween(start, finish);
+      const diasRetoques   = retFinish ? this._bizDaysBetween(retStart, retFinish) : 0;
+      // Sin fecha de fin (ni días) ni retoques = sin tiempo estipulado: sale el nombre, sin barra.
+      const sinTiempo = !row?.fecha_fin_plan && (row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS) === 0 && !retoquesFinish;
 
       const end = retoquesFinish || finish;
       if (end > lastFinish) lastFinish = end;
-      items.push({ op, start, finish, dias, diasRetoques, retoquesStart, retoquesFinish });
+      items.push({ op, start, finish, dias, diasRetoques, retoquesStart, retoquesFinish, sinTiempo });
     }
     // Gantt rows and the report read top-to-bottom by start date.
     items.sort((a, b) => a.start - b.start);
@@ -403,7 +456,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     const bars = [];
     for (const it of items) {
       const label = `${it.op.noOp ? it.op.noOp + ' — ' : ''}${it.op.name}`;
-      if (it.dias === 0 && !(it.diasRetoques > 0)) {   // 0 días = sin tiempo estipulado: sale el nombre, sin barra
+      if (it.sinTiempo) {   // sin fecha de fin = sin tiempo estipulado: sale el nombre, sin barra
         bars.push({ noBar: true, label, title: it.op.name });
         continue;
       }
@@ -487,14 +540,14 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
         return;
       }
       const x1 = xFor(b.start), x2 = xFor(b.finish);
-      const w  = Math.max(4, x2 - x1);
+      const w  = Math.max(pxPerDay * 0.6, x2 - x1);   // mismo día de inicio y fin: barra corta, no un punto
       const lbl = b.label.length > 42 ? b.label.slice(0,41)+'…' : b.label;
       bars += `
         <text x="4" y="${y + rowH/2 + 4}" font-size="11" fill="#3a352f"${b.italic ? ' font-style="italic"' : ''}>${esc(lbl)}</text>
         <rect x="${x1}" y="${y+4}" width="${w}" height="${rowH-10}" rx="3" fill="${b.color}" opacity="0.85">
-          <title>${esc(b.title)}: ${this._fmtShort(b.start)} → ${this._fmtShort(b.finish)} (${b.dias}d)</title>
+          <title>${esc(b.title)}: ${this._fmtShort(b.start)} → ${this._fmtShort(b.finish)}</title>
         </rect>
-        <text x="${x2 + 6}" y="${y + rowH/2 + 4}" font-size="9.5" fill="#9b9490">${b.dias}d</text>
+        <text x="${x1 + w + 6}" y="${y + rowH/2 + 4}" font-size="9.5" fill="#9b9490">${this._fmtShort(b.finish)}</text>
       `;
     });
 
@@ -540,7 +593,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
       const fechaFinReal = row?.fecha_fin ? this._fmtShort(new Date(row.fecha_fin + 'T12:00:00')) : '—';
       const fechaFinEst  = it ? this._fmtShort(it.finish) : '—';
       const fechaFinRet  = it?.retoquesFinish ? this._fmtShort(it.retoquesFinish) : '—';
-      const diasTxt      = it ? `${it.dias}d${it.diasRetoques > 0 ? ` + ${it.diasRetoques}d retoques` : ''}` : '—';
+      const inicioTxt    = it ? this._fmtShort(it.start) : '—';
       return `<tr>
         <td class="td-num">${idx + 1}</td>
         <td class="td-op">${esc(op.noOp || '—')}</td>
@@ -548,7 +601,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
         <td class="td-est${isDone ? ' done' : ''}">${esc(estatus)}</td>
         <td class="td-pct">${isDone ? '100%' : row?.porcentaje != null ? row.porcentaje + '%' : '—'}</td>
         <td class="td-inst">${esc(installers)}</td>
-        <td class="td-dias">${esc(diasTxt)}</td>
+        <td class="td-date">${inicioTxt}</td>
         <td class="td-date">${fechaFinEst}</td>
         <td class="td-date">${fechaFinRet}</td>
         <td class="td-date">${fechaFinReal}</td>
@@ -636,7 +689,7 @@ th { font-size: 8.5pt; }
 <table>
   <thead><tr>
     <th>#</th><th>No. OP</th><th>Descripción</th><th>Estatus</th><th>Avance</th><th>Instalador(es)</th>
-    <th>Días (instal. + retoques)</th><th>Fin est. instalación</th><th>Fin est. retoques</th><th>Fin real</th>
+    <th>Inicio instalación</th><th>Fin est. instalación</th><th>Fin est. retoques</th><th>Fin real</th>
   </tr></thead>
   <tbody>${opRows}</tbody>
 </table>
@@ -706,6 +759,15 @@ setTimeout(() => win.print(), 400);
     const estatusOpts   = ESTATUS_INSTALACION_STAGES.map(s =>
       `<option value="${esc(s.id)}" ${s.id === estatus ? 'selected' : ''}>${esc(s.id)}</option>`).join('');
 
+    // Fechas del cronograma que se muestran en las casillas
+    const sched        = this._scheduleDates(op, row);
+    const sinTiempo    = !row?.fecha_fin_plan && (row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS) === 0;
+    const schedFin     = sinTiempo ? '' : this._isoDate(sched.finish);
+    const schedRetFin  = sched.retFinish ? this._isoDate(sched.retFinish) : '';
+    const schedRetStart = row?.fecha_inicio_retoques || (sched.retFinish ? this._isoDate(sched.retStart) : '');
+    const schedDias     = sinTiempo ? 0 : this._bizDaysBetween(sched.start, sched.finish);
+    const schedRetDias  = sched.retFinish ? this._bizDaysBetween(sched.retStart, sched.retFinish) : 0;
+
     return `
       <div class="inst-op-detail">
 
@@ -766,16 +828,22 @@ setTimeout(() => win.print(), 400);
             </div>
             <label class="field-label">Inicio del cronograma <span style="font-weight:400;color:#888">(queda fija; solo cambia si la cambias)</span></label>
             <input type="date" class="field-input inst-plan-inp" data-op="${esc(op.id)}" value="${this._isoDate(this._scheduleDates(op, row).start)}" style="max-width:170px">
-            <label class="field-label" style="margin-top:8px">Días estimados — Instalación</label>
-            <input type="number" min="0" class="field-input inst-dias-estimados-inp" data-op="${esc(op.id)}"
-              value="${row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS}" style="max-width:80px">
-            <label class="field-label" style="margin-top:8px">Días estimados — Retoques (0 = sin etapa de retoques)</label>
-            <input type="number" min="0" class="field-input inst-dias-retoques-inp" data-op="${esc(op.id)}"
-              value="${row?.dias_retoques ?? this._DEFAULT_DIAS_RETOQUES}" style="max-width:80px">
-            ${(row?.dias_retoques ?? this._DEFAULT_DIAS_RETOQUES) > 0 ? `
-              <label class="field-label" style="margin-top:8px">Inicio de retoques <span style="font-weight:400;color:#888">(también queda fija)</span></label>
-              <input type="date" class="field-input inst-ret-inp" data-op="${esc(op.id)}" value="${this._isoDate(this._scheduleDates(op, row).retStart)}" style="max-width:170px">
-            ` : ''}
+            <label class="field-label" style="margin-top:8px">Instalación — fin estimado <span style="font-weight:400;color:#888">(pon la fecha <b>o</b> los días hábiles; vacío / 0 = sin tiempo estipulado)</span></label>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <input type="date" class="field-input inst-fin-plan-inp" data-op="${esc(op.id)}" value="${schedFin}" style="max-width:170px">
+              <span style="color:#888">o</span>
+              <input type="number" min="0" class="field-input inst-dias-estimados-inp" data-op="${esc(op.id)}" value="${schedDias}" style="max-width:80px" title="Días hábiles de instalación (lun–vie) contados desde el inicio">
+              <span style="color:#888;font-size:12px">días</span>
+            </div>
+            <label class="field-label" style="margin-top:8px">Inicio de retoques <span style="font-weight:400;color:#888">(opcional; si lo dejas vacío empieza al terminar la instalación)</span></label>
+            <input type="date" class="field-input inst-ret-inp" data-op="${esc(op.id)}" value="${schedRetStart}" style="max-width:170px">
+            <label class="field-label" style="margin-top:8px">Retoques — fin <span style="font-weight:400;color:#888">(fecha <b>o</b> días hábiles; vacío / 0 = sin etapa de retoques)</span></label>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <input type="date" class="field-input inst-fin-ret-inp" data-op="${esc(op.id)}" value="${schedRetFin}" style="max-width:170px">
+              <span style="color:#888">o</span>
+              <input type="number" min="0" class="field-input inst-dias-retoques-inp" data-op="${esc(op.id)}" value="${schedRetDias}" style="max-width:80px" title="Días hábiles de retoques (lun–vie) contados desde el inicio de retoques">
+              <span style="color:#888;font-size:12px">días</span>
+            </div>
             ${op.status !== 'completo' ? `<button class="btn-primary btn-sm inst-btn-completar" data-op="${esc(op.id)}" style="margin-top:8px">✔ Marcar instalación completa</button>` : ''}
           </div>
         </div>
@@ -1036,28 +1104,37 @@ setTimeout(() => win.print(), 400);
       });
     });
 
-    wrap.querySelectorAll('.inst-dias-estimados-inp').forEach(inp => {
-      inp.addEventListener('change', async () => {
-        const opId = inp.dataset.op;
-        const n    = parseInt(inp.value, 10);
-        const dias = isNaN(n) ? this._DEFAULT_DIAS_ESTIMADOS : Math.max(0, n);   // 0 = OP parada
-        try {
-          const saved = await this._saveSchedule(opId, { dias_estimados: dias });
-          this._upsertLocalInstalacionOp(saved);
-          this._draw();
-        } catch (e) { console.warn('[Instalacion] dias_estimados save:', e.message); }
+    // Fin de instalación / fin de retoques: se puede poner por FECHA o por cantidad de DÍAS hábiles
+    // (lun–vie, contados desde el inicio). Al cambiar uno, el otro se recalcula.
+    // Fecha vacía o 0 días = sin tiempo estipulado / sin etapa de retoques.
+    const guardarFin = async (opId, campo, valor) => {
+      try {
+        const saved = await this._saveSchedule(opId, { [campo]: valor });
+        this._upsertLocalInstalacionOp(saved);
+        this._draw();
+      } catch (e) { alert('No se pudo guardar el cronograma: ' + e.message); }
+    };
+    [['.inst-fin-plan-inp', 'fecha_fin_plan'], ['.inst-fin-ret-inp', 'fecha_fin_retoques']].forEach(([sel, campo]) => {
+      wrap.querySelectorAll(sel).forEach(inp => {
+        inp.addEventListener('change', () => guardarFin(inp.dataset.op, campo, inp.value || null));
       });
     });
-
-    wrap.querySelectorAll('.inst-dias-retoques-inp').forEach(inp => {
-      inp.addEventListener('change', async () => {
+    wrap.querySelectorAll('.inst-dias-estimados-inp').forEach(inp => {
+      inp.addEventListener('change', () => {
         const opId = inp.dataset.op;
-        const dias = Math.max(0, parseInt(inp.value, 10) || 0);
-        try {
-          const saved = await this._saveSchedule(opId, { dias_retoques: dias });
-          this._upsertLocalInstalacionOp(saved);
-          this._draw();
-        } catch (e) { console.warn('[Instalacion] dias_retoques save:', e.message); }
+        const op   = this._ops.find(o => o.id === opId);
+        const n    = Math.max(0, parseInt(inp.value, 10) || 0);
+        const fin  = (op && n > 0) ? this._isoDate(this._addBusinessDays(this._scheduleDates(op, this._installRow(opId)).start, n)) : null;
+        guardarFin(opId, 'fecha_fin_plan', fin);
+      });
+    });
+    wrap.querySelectorAll('.inst-dias-retoques-inp').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const opId = inp.dataset.op;
+        const op   = this._ops.find(o => o.id === opId);
+        const n    = Math.max(0, parseInt(inp.value, 10) || 0);
+        const fin  = (op && n > 0) ? this._isoDate(this._addBusinessDays(this._scheduleDates(op, this._installRow(opId)).retStart, n)) : null;
+        guardarFin(opId, 'fecha_fin_retoques', fin);
       });
     });
 
