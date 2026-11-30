@@ -75,7 +75,7 @@ const Novedades = {
   // (p. ej. retoques 0→1, 0→2, 2→3 pasan a "0 → 3"). Si el resultado es el
   // mismo valor del inicio, no se muestra. Instaladores no se unen.
   _mergeCambios(lista) {
-    const UNIBLES = new Set(['dias_estimados', 'dias_retoques', 'fecha_inicio_plan', 'fecha_inicio_retoques', 'porcentaje', 'estatus_instalacion', 'fecha_envio', 'fecha_inicio', 'fecha_fin']);
+    const UNIBLES = new Set(['dias_estimados', 'dias_retoques', 'fecha_inicio_plan', 'fecha_inicio_retoques', 'fecha_fin_plan', 'fecha_fin_retoques', 'porcentaje', 'estatus_instalacion', 'fecha_envio', 'fecha_inicio', 'fecha_fin']);
     const dia = c => { const d = new Date(c.created_at); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
     const finDesde = d => { const m = d && d.match(/fin est\. (.+?) → /); return m ? m[1] : null; };
     const finHasta = d => { if (!d) return null; let m = d.match(/fin est\. .+? → (.+)$/); if (m) return m[1]; m = d.match(/fin est\. (.+)$/); return m ? m[1] : null; };
@@ -130,6 +130,10 @@ const Novedades = {
         return mk('cronograma', '📅', 'Días de instalación', T(c.anterior) ? this._dias(c.anterior) : null, T(c.nuevo) ? this._dias(c.nuevo) : '—');
       case 'dias_retoques':
         return mk('cronograma', '📅', 'Días de retoques', T(c.anterior) ? this._dias(c.anterior) : null, T(c.nuevo) ? this._dias(c.nuevo) : '—');
+      case 'fecha_fin_plan':
+        return mk('cronograma', '📅', 'Fin estimado de instalación', a, n);
+      case 'fecha_fin_retoques':
+        return mk('cronograma', '📅', 'Fin de retoques', a, n);
       case 'fecha_inicio_plan':
         return mk('cronograma', '📅', 'Inicio del cronograma', a, n);
       case 'fecha_inicio_retoques':
