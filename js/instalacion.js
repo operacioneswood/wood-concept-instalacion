@@ -255,7 +255,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
           <span class="cron-hdr-meta">
             <span class="cron-hdr-count">${projOps.length} OP${projOps.length !== 1 ? 's' : ''}${projOps.some(o => o.status === 'completo') ? ` · ${projOps.filter(o => o.status === 'completo').length} completa${projOps.filter(o => o.status === 'completo').length !== 1 ? 's' : ''}` : ''}</span>
             <button class="btn-secondary btn-sm inst-gantt-toggle" data-proj="${esc(project)}">📅 Cronograma</button>
-            <button class="btn-secondary btn-sm inst-shift-btn" data-proj="${esc(project)}" title="Correr todo el cronograma de ${esc(project)} una cantidad de días">⏩ Mover todo</button>
+            <button class="btn-secondary btn-sm inst-shift-btn" data-proj="${esc(project)}" title="Agregar tiempo a todo el cronograma de ${esc(project)} (se reparte entre las OPs)">⏳ Agregar tiempo</button>
             <button class="btn-secondary btn-sm inst-print-btn" data-proj="${esc(project)}" title="Imprimir resumen de instalación de ${esc(project)}">🖨 Imprimir</button>
             <button class="btn-secondary btn-sm inst-acta-btn" data-proj="${esc(project)}" title="Acta de entrega final de ${esc(project)}">📄 Acta de entrega</button>
           </span>
@@ -424,28 +424,34 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     return saved;
   },
 
-  // ── ⏩ Mover todo el cronograma de un proyecto N días ─────────
-  // Corre inicio y fin (instalación y retoques) de todas las OPs con tiempo
-  // estipulado. Las completas y las "sin tiempo" no se tocan. N negativo = adelantar.
+  // ── ⏳ Agregar tiempo a todo el cronograma de un proyecto ─────
+  // Las completas y las "sin tiempo" no se tocan. N negativo = quitar tiempo.
 
-  _shiftDate(date, n, calendario) {
-    const d = new Date(date);
-    if (calendario) { d.setDate(d.getDate() + n); return d; }
-    const step = n < 0 ? -1 : 1;
-    let left = Math.abs(n);
-    while (left > 0) {
-      d.setDate(d.getDate() + step);
-      const w = d.getDay();
-      if (w !== 0 && w !== 6) left--;
-    }
-    return d;
-  },
-
-  // Campos nuevos de cada OP del proyecto al correrlas n días.
+  // Agregar tiempo al cronograma: el inicio del proyecto (la primera fecha de
+  // inicio) NO se mueve; los n días extra se reparten entre todas las OPs
+  // alargando cada una en proporción a su duración (y corriendo las que
+  // vienen después). El fin del proyecto queda exactamente n días más tarde.
   _planShift(projOps, n, calendario) {
-    const iso = d => this._isoDate(this._shiftDate(d, n, calendario));
-    const { items } = this._projectedSchedule(projOps);
-    return items.filter(it => !it.sinTiempo).map(it => {
+    const { items: todos } = this._projectedSchedule(projOps);
+    const items = todos.filter(it => !it.sinTiempo);
+    if (!items.length) return [];
+    const dia = d => { const x = new Date(d); x.setHours(12, 0, 0, 0); return x; };
+    const P0 = dia(new Date(Math.min(...items.map(it => it.start))));
+    const fin = it => it.retoquesFinish || it.finish;
+    const P1 = dia(new Date(Math.max(...items.map(fin))));
+    const idx = d => calendario ? Math.round((dia(d) - P0) / 86400000) : this._bizDaysBetween(P0, d);
+    const T = idx(P1);
+    if (T <= 0 || T + n < 1) return [];
+    const k = (T + n) / T;
+    const mapa = d => {
+      const i = idx(d);
+      if (i <= 0) return dia(d);
+      const j = Math.round(i * k);
+      if (calendario) { const r = new Date(P0); r.setDate(r.getDate() + j); return r; }
+      return this._addBusinessDays(P0, j);
+    };
+    const iso = d => this._isoDate(mapa(d));
+    return items.map(it => {
       const row = this._installRow(it.op.id);
       const fields = { fecha_inicio_plan: iso(it.start) };
       if (row?.fecha_fin_plan || (row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS) > 0) fields.fecha_fin_plan = iso(it.finish);
@@ -463,9 +469,9 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     ov.className = 'modal-overlay';
     ov.innerHTML = `
       <div class="modal-card modal-sm">
-        <div class="modal-hdr"><span class="modal-title">⏩ Mover todo el cronograma</span><button class="modal-close" data-m="x">✕</button></div>
+        <div class="modal-hdr"><span class="modal-title">⏳ Agregar tiempo al cronograma</span><button class="modal-close" data-m="x">✕</button></div>
         <div class="modal-body">
-          <div class="cfg-hint">${esc(proj)} — corre las fechas de inicio y fin de todas las OPs con tiempo estipulado (instalación y retoques). Las completas no se tocan.</div>
+          <div class="cfg-hint">${esc(proj)} — el inicio no cambia: los días extra se reparten entre todas las OPs con tiempo estipulado, alargando cada una (instalación y retoques). Las completas no se tocan.</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
             ${[3, 5, 7, 10, 14].map(n => `<button class="btn-secondary btn-sm" data-m="chip" data-n="${n}">+${n} días</button>`).join('')}
           </div>
@@ -476,11 +482,11 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
               <option value="c">días calendario</option>
             </select>
           </div>
-          <div class="cfg-hint">Número negativo = adelantar el cronograma.</div>
+          <div class="cfg-hint">Son los días extra del proyecto completo. Número negativo = quitar tiempo.</div>
           <div id="mv-prev" style="font-size:13px;margin:10px 0 14px"></div>
           <div class="modal-actions">
             <button class="btn-secondary" data-m="x">Cancelar</button>
-            <button class="btn-primary" data-m="ok" id="mv-ok">Mover</button>
+            <button class="btn-primary" data-m="ok" id="mv-ok">Agregar tiempo</button>
           </div>
         </div>
       </div>`;
@@ -493,13 +499,13 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
       const plan = n ? this._planShift(projOps, n, cal) : [];
       const ok = $('#mv-ok');
       if (!plan.length) {
-        $('#mv-prev').textContent = n ? 'No hay OPs con tiempo estipulado para mover.' : 'Escribe cuántos días.';
+        $('#mv-prev').textContent = n ? 'No hay OPs con tiempo estipulado para ajustar (o el recorte es mayor que el cronograma).' : 'Escribe cuántos días.';
         ok.disabled = true; return;
       }
-      const minOld = new Date(Math.min(...plan.map(p => p.oldStart))), minNew = new Date(Math.min(...plan.map(p => p.newStart)));
+      const minOld = new Date(Math.min(...plan.map(p => p.oldStart)));
       const maxOld = new Date(Math.max(...plan.map(p => p.oldEnd))),   maxNew = new Date(Math.max(...plan.map(p => p.newEnd)));
-      $('#mv-prev').innerHTML = `Se moverán <b>${plan.length} OP${plan.length !== 1 ? 's' : ''}</b> ${n > 0 ? 'hacia adelante' : 'hacia atrás'} ${Math.abs(n)} día${Math.abs(n) !== 1 ? 's' : ''}.<br>
-        Inicio: ${this._fmtShort(minOld)} → <b>${this._fmtShort(minNew)}</b><br>Fin: ${this._fmtShort(maxOld)} → <b>${this._fmtShort(maxNew)}</b>`;
+      $('#mv-prev').innerHTML = `Se ${n > 0 ? 'agregarán' : 'quitarán'} <b>${Math.abs(n)} día${Math.abs(n) !== 1 ? 's' : ''}</b> repartidos entre <b>${plan.length} OP${plan.length !== 1 ? 's' : ''}</b>.<br>
+        Inicio: ${this._fmtShort(minOld)} (no cambia)<br>Fin: ${this._fmtShort(maxOld)} → <b>${this._fmtShort(maxNew)}</b>`;
       ok.disabled = false;
     };
     ov.addEventListener('click', e => { if (e.target === ov) cerrar(); });
@@ -511,7 +517,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
       const { n, cal } = leer();
       const plan = n ? this._planShift(projOps, n, cal) : [];
       if (!plan.length) return;
-      const ok = $('#mv-ok'); ok.disabled = true; ok.textContent = 'Moviendo…';
+      const ok = $('#mv-ok'); ok.disabled = true; ok.textContent = 'Guardando…';
       let fallos = 0;
       for (const p of plan) {
         try {
@@ -521,7 +527,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
       }
       cerrar();
       this._draw();
-      if (fallos) alert(`No se pudieron mover ${fallos} de ${plan.length} OPs. Revisa la conexión y vuelve a intentarlo.`);
+      if (fallos) alert(`No se pudieron ajustar ${fallos} de ${plan.length} OPs. Revisa la conexión y vuelve a intentarlo.`);
     });
     preview();
   },
