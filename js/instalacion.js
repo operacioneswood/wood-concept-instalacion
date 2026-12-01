@@ -568,7 +568,13 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
   // Resumen imprimible para mandar al cliente/jefatura: estado de cada OP,
   // el cronograma proyectado (misma barra que se ve en pantalla) y qué se
   // trabajó realmente en los últimos 7 días según la bitácora.
+  // OP en "pendiente por obra" (estado de la OP o estatus de instalación): no sale en la impresión.
+  _pendientePorObra(op) {
+    return [op?.status, op?.statusRaw, op?.estatusInstalacion].some(s => normStr(s || '').includes('pendiente por obra'));
+  },
+
   _printProyecto(projName, projOps) {
+    projOps = projOps.filter(o => !this._pendientePorObra(o));   // tabla, cronograma y conteo del informe
     const today   = new Date();
     const months  = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
     const todayFmt = `${today.getDate()} de ${months[today.getMonth()]} de ${today.getFullYear()}`;
