@@ -279,8 +279,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     let added = 0;
     while (added < days) {
       d.setDate(d.getDate() + 1);
-      const dow = d.getDay();
-      if (dow !== 0 && dow !== 6) added++;
+      if (d.getDay() !== 0) added++;   // lun–sáb son hábiles; solo el domingo no
     }
     return d;
   },
@@ -336,7 +335,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     return { start, finish, retStart, retFinish };
   },
 
-  // Días hábiles (lun–vie) entre dos fechas: cuenta desde el día siguiente a "a" hasta "b" inclusive.
+  // Días hábiles (lun–sáb) entre dos fechas: cuenta desde el día siguiente a "a" hasta "b" inclusive.
   // Se sigue guardando en dias_estimados / dias_retoques para que lo anterior (y los informes) lo lean igual.
   _bizDaysBetween(a, b) {
     const d = new Date(a); d.setHours(12, 0, 0, 0);
@@ -344,8 +343,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     let n = 0;
     while (d < e) {
       d.setDate(d.getDate() + 1);
-      const w = d.getDay();
-      if (w !== 0 && w !== 6) n++;
+      if (d.getDay() !== 0) n++;
     }
     return n;
   },
@@ -431,6 +429,9 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
   // inicio) NO se mueve; los n días extra se reparten entre todas las OPs
   // alargando cada una en proporción a su duración (y corriendo las que
   // vienen después). El fin del proyecto queda exactamente n días más tarde.
+  // El tiempo extra se reparte solo sobre los días que tienen trabajo
+  // programado: los huecos que ya existían entre OPs se conservan tal cual
+  // (y las OPs que se tocaban siguen tocándose), sin crear huecos nuevos.
   _planShift(projOps, n, calendario) {
     const { items: todos } = this._projectedSchedule(projOps);
     const items = todos.filter(it => !it.sinTiempo);
@@ -441,23 +442,59 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     const P1 = dia(new Date(Math.max(...items.map(fin))));
     const idx = d => calendario ? Math.round((dia(d) - P0) / 86400000) : this._bizDaysBetween(P0, d);
     const T = idx(P1);
-    if (T <= 0 || T + n < 1) return [];
-    const k = (T + n) / T;
+    if (T <= 0) return [];
+    // Días (unidades) con trabajo: la unidad u cubre el tramo (u-1, u].
+    const cubierta = new Array(T + 1).fill(false);
+    const marcar = (a, b) => { for (let u = idx(a) + 1; u <= idx(b); u++) if (u >= 1 && u <= T) cubierta[u] = true; };
+    items.forEach(it => { marcar(it.start, it.finish); if (it.retoquesFinish) marcar(it.retoquesStart, it.retoquesFinish); });
+    const acum = new Array(T + 1).fill(0);
+    for (let u = 1; u <= T; u++) acum[u] = acum[u - 1] + (cubierta[u] ? 1 : 0);
+    const Tcub = acum[T];
+    if (Tcub <= 0 || Tcub + n < 1) return [];
     const mapa = d => {
-      const i = idx(d);
-      if (i <= 0) return dia(d);
-      const j = Math.round(i * k);
+      const i = Math.min(Math.max(idx(d), 0), T);
+      const extra = Math.round(n * acum[i] / Tcub);
+      if (extra === 0) return dia(d);
+      const j = i + extra;
       if (calendario) { const r = new Date(P0); r.setDate(r.getDate() + j); return r; }
       return this._addBusinessDays(P0, j);
     };
-    const iso = d => this._isoDate(mapa(d));
+    // Tramos (instalación y retoques de cada OP) con sus fechas nuevas.
+    const segs = [];
+    items.forEach(it => {
+      segs.push({ it, k: 'i', s: it.start, f: it.finish });
+      if (it.retoquesFinish) segs.push({ it, k: 'r', s: it.retoquesStart, f: it.retoquesFinish });
+    });
+    segs.forEach(g => { g.si = idx(g.s); g.fi = idx(g.f); g.ns = mapa(g.s); g.nf = mapa(g.f); });
+    // Los tramos encadenados (uno empieza el mismo día que termina otro, o al
+    // día siguiente) se quedan encadenados igual: el inicio se pega al fin del
+    // anterior con el mismo hueco que tenían.
+    const avanzar = (d, u) => {
+      if (!u) return dia(d);
+      if (calendario) { const r = new Date(d); r.setDate(r.getDate() + u); return r; }
+      return this._addBusinessDays(d, u);
+    };
+    const orden = [...segs].sort((a, b) => a.si - b.si || a.fi - b.fi);
+    orden.forEach((B, pos) => {
+      let A = null;
+      for (let q = 0; q < pos; q++) {
+        const C = orden[q], g = B.si - C.fi;
+        if (g >= 0 && g <= (calendario ? 2 : 1) && (!A || C.fi >= A.fi)) A = C;
+      }
+      if (!A) return;
+      B.ns = avanzar(A.nf, B.si - A.fi);
+      if (B.nf < B.ns) B.nf = new Date(B.ns);
+    });
+    const dd = (it, k) => segs.find(g => g.it === it && g.k === k);
     return items.map(it => {
       const row = this._installRow(it.op.id);
-      const fields = { fecha_inicio_plan: iso(it.start) };
-      if (row?.fecha_fin_plan || (row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS) > 0) fields.fecha_fin_plan = iso(it.finish);
-      if (it.retoquesFinish) {
-        fields.fecha_inicio_retoques = iso(it.retoquesStart);
-        fields.fecha_fin_retoques    = iso(it.retoquesFinish);
+      const I = dd(it, 'i'), R = dd(it, 'r');
+      const iso = d => this._isoDate(d);
+      const fields = { fecha_inicio_plan: iso(I.ns) };
+      if (row?.fecha_fin_plan || (row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS) > 0) fields.fecha_fin_plan = iso(I.nf);
+      if (R) {
+        fields.fecha_inicio_retoques = iso(R.ns);
+        fields.fecha_fin_retoques    = iso(R.nf);
       }
       return { op: it.op, fields, newStart: this._parseIso(fields.fecha_inicio_plan), newEnd: this._parseIso(fields.fecha_fin_retoques || fields.fecha_fin_plan || fields.fecha_inicio_plan), oldStart: it.start, oldEnd: it.retoquesFinish || it.finish };
     });
@@ -478,7 +515,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
           <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
             <input type="number" class="field-input" id="mv-n" value="5" step="1" style="max-width:90px">
             <select class="field-input" id="mv-unit" style="max-width:190px">
-              <option value="h">días hábiles (lun–vie)</option>
+              <option value="h">días hábiles (lun–sáb)</option>
               <option value="c">días calendario</option>
             </select>
           </div>
@@ -615,7 +652,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     // Weekend shading
     for (let i = 0; i <= totalDays; i++) {
       const d = new Date(rangeStart); d.setDate(d.getDate() + i);
-      if (d.getDay() === 0 || d.getDay() === 6) {
+      if (d.getDay() === 0) {
         bars += `<rect x="${xFor(d)}" y="20" width="${pxPerDay}" height="${rows*rowH}" fill="#00000006"/>`;
       }
     }
@@ -947,7 +984,7 @@ setTimeout(() => win.print(), 400);
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <input type="date" class="field-input inst-fin-plan-inp" data-op="${esc(op.id)}" value="${schedFin}" style="max-width:170px">
               <span style="color:#888">o</span>
-              <input type="number" min="0" class="field-input inst-dias-estimados-inp" data-op="${esc(op.id)}" value="${schedDias}" style="max-width:80px" title="Días hábiles de instalación (lun–vie) contados desde el inicio">
+              <input type="number" min="0" class="field-input inst-dias-estimados-inp" data-op="${esc(op.id)}" value="${schedDias}" style="max-width:80px" title="Días hábiles de instalación (lun–sáb) contados desde el inicio">
               <span style="color:#888;font-size:12px">días</span>
             </div>
             <label class="field-label" style="margin-top:8px">Inicio de retoques <span style="font-weight:400;color:#888">(opcional; si lo dejas vacío empieza al terminar la instalación)</span></label>
@@ -956,7 +993,7 @@ setTimeout(() => win.print(), 400);
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <input type="date" class="field-input inst-fin-ret-inp" data-op="${esc(op.id)}" value="${schedRetFin}" style="max-width:170px">
               <span style="color:#888">o</span>
-              <input type="number" min="0" class="field-input inst-dias-retoques-inp" data-op="${esc(op.id)}" value="${schedRetDias}" style="max-width:80px" title="Días hábiles de retoques (lun–vie) contados desde el inicio de retoques">
+              <input type="number" min="0" class="field-input inst-dias-retoques-inp" data-op="${esc(op.id)}" value="${schedRetDias}" style="max-width:80px" title="Días hábiles de retoques (lun–sáb) contados desde el inicio de retoques">
               <span style="color:#888;font-size:12px">días</span>
             </div>
             ${op.status !== 'completo' ? `<button class="btn-primary btn-sm inst-btn-completar" data-op="${esc(op.id)}" style="margin-top:8px">✔ Marcar instalación completa</button>` : ''}
@@ -1224,7 +1261,7 @@ setTimeout(() => win.print(), 400);
     });
 
     // Fin de instalación / fin de retoques: se puede poner por FECHA o por cantidad de DÍAS hábiles
-    // (lun–vie, contados desde el inicio). Al cambiar uno, el otro se recalcula.
+    // (lun–sáb, contados desde el inicio). Al cambiar uno, el otro se recalcula.
     // Fecha vacía o 0 días = sin tiempo estipulado / sin etapa de retoques.
     const guardarFin = async (opId, campo, valor) => {
       try {
