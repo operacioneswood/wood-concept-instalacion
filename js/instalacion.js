@@ -569,6 +569,134 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     preview();
   },
 
+  // ── 🖱 Arrastrar barras del cronograma ───────────────────────
+  // Cuerpo de la barra = mover (inicio y fin juntos, misma duración);
+  // borde izquierdo = cambiar el inicio; borde derecho = cambiar el fin.
+  // Se mueve de a días completos y nunca cae en domingo. Es otra forma de
+  // editar lo mismo que el detalle de la OP (queda guardado y registrado igual).
+
+  // Fechas nuevas al arrastrar d días (calendario) en el modo 'move' | 'l' | 'r'.
+  _dragDates(mode, s, f, d) {
+    const add = (x, n) => { const r = new Date(x); r.setDate(r.getDate() + n); return r; };
+    const sinDomingo = x => { if (x.getDay() === 0) x.setDate(x.getDate() + (d < 0 ? -1 : 1)); return x; };
+    let ns = new Date(s), nf = new Date(f);
+    if (mode === 'move') {
+      ns = sinDomingo(add(s, d));
+      const n = this._bizDaysBetween(s, f);
+      nf = n ? this._addBusinessDays(ns, n) : new Date(ns);
+    } else if (mode === 'l') {
+      ns = sinDomingo(add(s, d));
+      if (ns > f) ns = new Date(f);
+    } else {
+      nf = sinDomingo(add(f, d));
+      if (nf < s) nf = new Date(s);
+    }
+    return { ns, nf };
+  },
+
+  // Campos a guardar al soltar la barra. Si es la barra de instalación y los
+  // retoques venían pegados a su fin, los retoques se corren con ella.
+  _dragFields(op, kind, mode, s0, f0, ns, nf) {
+    const iso = d => this._isoDate(d);
+    const fields = {};
+    if (kind === 'i') {
+      if (mode !== 'r') fields.fecha_inicio_plan = iso(ns);
+      if (mode !== 'l') fields.fecha_fin_plan = iso(nf);
+      if (mode !== 'l') {
+        const sc = this._scheduleDates(op, this._installRow(op.id));
+        if (sc.retFinish && sc.retStart >= f0) {
+          const gap = this._bizDaysBetween(f0, sc.retStart);
+          if (gap <= 1) {
+            const dur = this._bizDaysBetween(sc.retStart, sc.retFinish);
+            const rs  = gap ? this._addBusinessDays(nf, gap) : new Date(nf);
+            fields.fecha_inicio_retoques = iso(rs);
+            fields.fecha_fin_retoques    = iso(dur ? this._addBusinessDays(rs, dur) : rs);
+          }
+        }
+      }
+    } else {
+      if (mode !== 'r') fields.fecha_inicio_retoques = iso(ns);
+      if (mode !== 'l') fields.fecha_fin_retoques = iso(nf);
+    }
+    return fields;
+  },
+
+  // Redibuja conservando el scroll de la página y de cada cronograma.
+  _drawKeep() {
+    const pos = {};
+    document.querySelectorAll('.inst-gantt-scroll').forEach(e => { pos[e.dataset.proj] = e.scrollLeft; });
+    const y = window.scrollY;
+    this._draw();
+    document.querySelectorAll('.inst-gantt-scroll').forEach(e => { if (pos[e.dataset.proj] != null) e.scrollLeft = pos[e.dataset.proj]; });
+    window.scrollTo(window.scrollX, y);
+  },
+
+  _bindGanttDrag(wrap) {
+    wrap.querySelectorAll('.gnt-g').forEach(g => {
+      const svg  = g.ownerSVGElement;
+      const px   = +svg.dataset.px, lw = +svg.dataset.lw, rs = this._parseIso(svg.dataset.rs);
+      const xFor = d => lw + daysBetween(rs, d) * px;
+      const rect = g.querySelector('.gnt-bar'), lbl = g.querySelector('.gnt-end');
+      const hl = g.querySelector('[data-edge="l"]'), hr = g.querySelector('[data-edge="r"]');
+      const hw = +g.dataset.hw;
+      const s0 = this._parseIso(g.dataset.s), f0 = this._parseIso(g.dataset.f);
+      const txt0 = lbl.textContent;
+
+      const paint = (mode, d) => {
+        const { ns, nf } = this._dragDates(mode, s0, f0, d);
+        const x1 = xFor(ns), w = Math.max(px * 0.6, xFor(nf) - x1);
+        rect.setAttribute('x', x1); rect.setAttribute('width', w);
+        hl.setAttribute('x', x1); hr.setAttribute('x', x1 + w - hw);
+        lbl.setAttribute('x', x1 + w + 6);
+        lbl.textContent = d ? `${this._fmtShort(ns)} → ${this._fmtShort(nf)}` : txt0;
+      };
+
+      g.querySelectorAll('.gnt-bar, .gnt-h').forEach(t => {
+        t.addEventListener('pointerdown', e => {
+          if (e.button) return;
+          e.preventDefault();
+          const mode = t.dataset.edge || 'move';
+          const x0 = e.clientX;
+          let d = 0, moved = false, busy = false;
+          t.setPointerCapture(e.pointerId);
+          if (mode === 'move') rect.style.cursor = 'grabbing';
+
+          const onMove = ev => {
+            if (!moved && Math.abs(ev.clientX - x0) < 3) return;
+            moved = true;
+            const nd = Math.round((ev.clientX - x0) / px);
+            if (nd !== d) { d = nd; paint(mode, d); }
+          };
+          const fin = async ev => {
+            t.removeEventListener('pointermove', onMove);
+            t.removeEventListener('pointerup', fin);
+            t.removeEventListener('pointercancel', cancel);
+            rect.style.cursor = 'grab';
+            if (busy || !moved || d === 0) { paint(mode, 0); return; }
+            busy = true;
+            const op = this._ops.find(o => o.id === g.dataset.op);
+            const { ns, nf } = this._dragDates(mode, s0, f0, d);
+            try {
+              const saved = await this._saveSchedule(op.id, this._dragFields(op, g.dataset.k, mode, s0, f0, ns, nf));
+              this._upsertLocalInstalacionOp(saved);
+            } catch (err) { alert('No se pudo guardar el cambio del cronograma: ' + err.message); }
+            this._drawKeep();
+          };
+          const cancel = () => {
+            t.removeEventListener('pointermove', onMove);
+            t.removeEventListener('pointerup', fin);
+            t.removeEventListener('pointercancel', cancel);
+            rect.style.cursor = 'grab';
+            paint(mode, 0);
+          };
+          t.addEventListener('pointermove', onMove);
+          t.addEventListener('pointerup', fin);
+          t.addEventListener('pointercancel', cancel);
+        });
+      });
+    });
+  },
+
   _projectedSchedule(projOps) {
     const today = new Date(); today.setHours(12, 0, 0, 0);
     const items = [];
@@ -608,10 +736,11 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
       }
       bars.push({
         start: it.start, finish: it.finish, dias: it.dias,
-        label, title: it.op.name, color: '#3b82f6',
+        label, title: it.op.name, color: '#3b82f6', opId: it.op.id, kind: 'i',
       });
       if (it.diasRetoques > 0) {
         bars.push({
+          opId: it.op.id, kind: 'r',
           start: it.retoquesStart, finish: it.retoquesFinish, dias: it.diasRetoques,
           label: `↳ Retoques — ${it.op.noOp || it.op.name}`,
           title: `${it.op.name} (Retoques)`,
@@ -688,12 +817,21 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
       const x1 = xFor(b.start), x2 = xFor(b.finish);
       const w  = Math.max(pxPerDay * 0.6, x2 - x1);   // mismo día de inicio y fin: barra corta, no un punto
       const lbl = b.label.length > 42 ? b.label.slice(0,41)+'…' : b.label;
+      // En pantalla (no en la impresión) las barras se arrastran: el cuerpo mueve
+      // toda la barra, y los bordes izquierdo / derecho cambian el inicio / el fin.
+      const drag = !opts.print && b.opId;
+      const hw   = Math.min(7, w / 3);
+      const hy   = y + 4, hh = rowH - 10;
       bars += `
         <text x="4" y="${y + rowH/2 + 4}" font-size="11" fill="#3a352f"${b.italic ? ' font-style="italic"' : ''}>${esc(lbl)}</text>
-        <rect x="${x1}" y="${y+4}" width="${w}" height="${rowH-10}" rx="3" fill="${b.color}" opacity="0.85">
-          <title>${esc(b.title)}: ${this._fmtShort(b.start)} → ${this._fmtShort(b.finish)}</title>
-        </rect>
-        <text x="${x1 + w + 6}" y="${y + rowH/2 + 4}" font-size="9.5" fill="#9b9490">${this._fmtShort(b.finish)}</text>
+        <g${drag ? ` class="gnt-g" data-op="${esc(b.opId)}" data-k="${b.kind}" data-s="${this._isoDate(b.start)}" data-f="${this._isoDate(b.finish)}" data-hw="${hw}"` : ''}>
+          <rect${drag ? ' class="gnt-bar" style="cursor:grab;touch-action:none"' : ''} x="${x1}" y="${hy}" width="${w}" height="${hh}" rx="3" fill="${b.color}" opacity="0.85">
+            <title>${esc(b.title)}: ${this._fmtShort(b.start)} → ${this._fmtShort(b.finish)}${drag ? ' — arrastra para mover; los bordes cambian inicio / fin' : ''}</title>
+          </rect>
+          ${drag ? `<rect class="gnt-h" data-edge="l" x="${x1}" y="${hy}" width="${hw}" height="${hh}" fill="transparent" style="cursor:ew-resize;touch-action:none"/>
+          <rect class="gnt-h" data-edge="r" x="${x1 + w - hw}" y="${hy}" width="${hw}" height="${hh}" fill="transparent" style="cursor:ew-resize;touch-action:none"/>` : ''}
+          <text${drag ? ' class="gnt-end"' : ''} x="${x1 + w + 6}" y="${y + rowH/2 + 4}" font-size="9.5" fill="#9b9490" style="pointer-events:none">${this._fmtShort(b.finish)}</text>
+        </g>
       `;
     });
 
@@ -701,11 +839,11 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
       return `<div class="inst-gantt"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="100%" style="display:block;max-height:8.6in">${bars}</svg></div>`;
     }
 
-    const svg = `<svg width="${svgW}" height="${svgH}" style="display:block;overflow:visible">${bars}</svg>`;
+    const svg = `<svg class="gnt-svg" data-px="${pxPerDay}" data-lw="${labelW}" data-rs="${this._isoDate(rangeStart)}" width="${svgW}" height="${svgH}" style="display:block;overflow:visible;user-select:none">${bars}</svg>`;
 
     return `
       <div class="inst-gantt">
-        <div style="overflow-x:auto;padding-bottom:6px">${svg}</div>
+        <div class="inst-gantt-scroll" data-proj="${esc(project)}" style="overflow-x:auto;padding-bottom:6px">${svg}</div>
       </div>
     `;
   },
@@ -1215,6 +1353,8 @@ setTimeout(() => win.print(), 400);
         this._draw();
       });
     });
+
+    this._bindGanttDrag(wrap);
 
     wrap.querySelectorAll('.inst-shift-btn').forEach(btn => {
       btn.addEventListener('click', () => this._abrirMoverTodo(btn.dataset.proj));
