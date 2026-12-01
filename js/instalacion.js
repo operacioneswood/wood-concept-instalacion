@@ -255,6 +255,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
           <span class="cron-hdr-meta">
             <span class="cron-hdr-count">${projOps.length} OP${projOps.length !== 1 ? 's' : ''}${projOps.some(o => o.status === 'completo') ? ` · ${projOps.filter(o => o.status === 'completo').length} completa${projOps.filter(o => o.status === 'completo').length !== 1 ? 's' : ''}` : ''}</span>
             <button class="btn-secondary btn-sm inst-gantt-toggle" data-proj="${esc(project)}">📅 Cronograma</button>
+            <button class="btn-secondary btn-sm inst-shift-btn" data-proj="${esc(project)}" title="Correr todo el cronograma de ${esc(project)} una cantidad de días">⏩ Mover todo</button>
             <button class="btn-secondary btn-sm inst-print-btn" data-proj="${esc(project)}" title="Imprimir resumen de instalación de ${esc(project)}">🖨 Imprimir</button>
             <button class="btn-secondary btn-sm inst-acta-btn" data-proj="${esc(project)}" title="Acta de entrega final de ${esc(project)}">📄 Acta de entrega</button>
           </span>
@@ -421,6 +422,108 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     }
     this._logSchedule(op, row, saved, fields);
     return saved;
+  },
+
+  // ── ⏩ Mover todo el cronograma de un proyecto N días ─────────
+  // Corre inicio y fin (instalación y retoques) de todas las OPs con tiempo
+  // estipulado. Las completas y las "sin tiempo" no se tocan. N negativo = adelantar.
+
+  _shiftDate(date, n, calendario) {
+    const d = new Date(date);
+    if (calendario) { d.setDate(d.getDate() + n); return d; }
+    const step = n < 0 ? -1 : 1;
+    let left = Math.abs(n);
+    while (left > 0) {
+      d.setDate(d.getDate() + step);
+      const w = d.getDay();
+      if (w !== 0 && w !== 6) left--;
+    }
+    return d;
+  },
+
+  // Campos nuevos de cada OP del proyecto al correrlas n días.
+  _planShift(projOps, n, calendario) {
+    const iso = d => this._isoDate(this._shiftDate(d, n, calendario));
+    const { items } = this._projectedSchedule(projOps);
+    return items.filter(it => !it.sinTiempo).map(it => {
+      const row = this._installRow(it.op.id);
+      const fields = { fecha_inicio_plan: iso(it.start) };
+      if (row?.fecha_fin_plan || (row?.dias_estimados ?? this._DEFAULT_DIAS_ESTIMADOS) > 0) fields.fecha_fin_plan = iso(it.finish);
+      if (it.retoquesFinish) {
+        fields.fecha_inicio_retoques = iso(it.retoquesStart);
+        fields.fecha_fin_retoques    = iso(it.retoquesFinish);
+      }
+      return { op: it.op, fields, newStart: this._parseIso(fields.fecha_inicio_plan), newEnd: this._parseIso(fields.fecha_fin_retoques || fields.fecha_fin_plan || fields.fecha_inicio_plan), oldStart: it.start, oldEnd: it.retoquesFinish || it.finish };
+    });
+  },
+
+  _abrirMoverTodo(proj) {
+    const projOps = this._ops.filter(o => (o.project || '(Sin proyecto)') === proj && (o.status === 'en instalacion' || o.status === 'completo'));
+    const ov = document.createElement('div');
+    ov.className = 'modal-overlay';
+    ov.innerHTML = `
+      <div class="modal-card modal-sm">
+        <div class="modal-hdr"><span class="modal-title">⏩ Mover todo el cronograma</span><button class="modal-close" data-m="x">✕</button></div>
+        <div class="modal-body">
+          <div class="cfg-hint">${esc(proj)} — corre las fechas de inicio y fin de todas las OPs con tiempo estipulado (instalación y retoques). Las completas no se tocan.</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
+            ${[3, 5, 7, 10, 14].map(n => `<button class="btn-secondary btn-sm" data-m="chip" data-n="${n}">+${n} días</button>`).join('')}
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+            <input type="number" class="field-input" id="mv-n" value="5" step="1" style="max-width:90px">
+            <select class="field-input" id="mv-unit" style="max-width:190px">
+              <option value="h">días hábiles (lun–vie)</option>
+              <option value="c">días calendario</option>
+            </select>
+          </div>
+          <div class="cfg-hint">Número negativo = adelantar el cronograma.</div>
+          <div id="mv-prev" style="font-size:13px;margin:10px 0 14px"></div>
+          <div class="modal-actions">
+            <button class="btn-secondary" data-m="x">Cancelar</button>
+            <button class="btn-primary" data-m="ok" id="mv-ok">Mover</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    const $ = s => ov.querySelector(s);
+    const cerrar = () => ov.remove();
+    const leer = () => ({ n: parseInt($('#mv-n').value, 10) || 0, cal: $('#mv-unit').value === 'c' });
+    const preview = () => {
+      const { n, cal } = leer();
+      const plan = n ? this._planShift(projOps, n, cal) : [];
+      const ok = $('#mv-ok');
+      if (!plan.length) {
+        $('#mv-prev').textContent = n ? 'No hay OPs con tiempo estipulado para mover.' : 'Escribe cuántos días.';
+        ok.disabled = true; return;
+      }
+      const minOld = new Date(Math.min(...plan.map(p => p.oldStart))), minNew = new Date(Math.min(...plan.map(p => p.newStart)));
+      const maxOld = new Date(Math.max(...plan.map(p => p.oldEnd))),   maxNew = new Date(Math.max(...plan.map(p => p.newEnd)));
+      $('#mv-prev').innerHTML = `Se moverán <b>${plan.length} OP${plan.length !== 1 ? 's' : ''}</b> ${n > 0 ? 'hacia adelante' : 'hacia atrás'} ${Math.abs(n)} día${Math.abs(n) !== 1 ? 's' : ''}.<br>
+        Inicio: ${this._fmtShort(minOld)} → <b>${this._fmtShort(minNew)}</b><br>Fin: ${this._fmtShort(maxOld)} → <b>${this._fmtShort(maxNew)}</b>`;
+      ok.disabled = false;
+    };
+    ov.addEventListener('click', e => { if (e.target === ov) cerrar(); });
+    ov.querySelectorAll('[data-m="x"]').forEach(b => b.addEventListener('click', cerrar));
+    ov.querySelectorAll('[data-m="chip"]').forEach(b => b.addEventListener('click', () => { $('#mv-n').value = b.dataset.n; preview(); }));
+    $('#mv-n').addEventListener('input', preview);
+    $('#mv-unit').addEventListener('change', preview);
+    $('#mv-ok').addEventListener('click', async () => {
+      const { n, cal } = leer();
+      const plan = n ? this._planShift(projOps, n, cal) : [];
+      if (!plan.length) return;
+      const ok = $('#mv-ok'); ok.disabled = true; ok.textContent = 'Moviendo…';
+      let fallos = 0;
+      for (const p of plan) {
+        try {
+          const saved = await this._saveSchedule(p.op.id, p.fields);
+          this._upsertLocalInstalacionOp(saved);
+        } catch (e) { fallos++; console.warn('[Instalacion] mover todo:', p.op.id, e.message); }
+      }
+      cerrar();
+      this._draw();
+      if (fallos) alert(`No se pudieron mover ${fallos} de ${plan.length} OPs. Revisa la conexión y vuelve a intentarlo.`);
+    });
+    preview();
   },
 
   _projectedSchedule(projOps) {
@@ -1068,6 +1171,10 @@ setTimeout(() => win.print(), 400);
         if (this._ganttOpen.has(proj)) this._ganttOpen.delete(proj); else this._ganttOpen.add(proj);
         this._draw();
       });
+    });
+
+    wrap.querySelectorAll('.inst-shift-btn').forEach(btn => {
+      btn.addEventListener('click', () => this._abrirMoverTodo(btn.dataset.proj));
     });
 
     wrap.querySelectorAll('.inst-print-btn').forEach(btn => {
