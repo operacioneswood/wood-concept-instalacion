@@ -100,6 +100,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
         <div class="cron-subtabs">
           <button class="cron-subtab ${this._sub === 'empaque' ? 'active' : ''}" data-sub="empaque">📦 Empaque (${this._ops.filter(o => o.status === 'empaque').length})</button>
           <button class="cron-subtab ${this._sub === 'instalacion' ? 'active' : ''}" data-sub="instalacion">🔧 En Instalación (${this._ops.filter(o => o.status === 'en instalacion').length})</button>
+          <button class="cron-subtab ${this._sub === 'calendario' ? 'active' : ''}" data-sub="calendario">📅 Calendario</button>
           <button class="cron-subtab ${this._sub === 'reprocesos' ? 'active' : ''}" data-sub="reprocesos">⚠ Reprocesos (<span data-repro-count>${Reprocesos.openCount()}</span>)</button>
           <button class="cron-subtab ${this._sub === 'rendimiento' ? 'active' : ''}" data-sub="rendimiento">📊 Rendimiento</button>
           <button class="btn-primary btn-sm inst-nov-btn" style="margin-left:auto;align-self:center" title="Resumen de las actualizaciones más recientes de los proyectos">🔔 Actualizaciones</button>
@@ -107,6 +108,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
         <div class="cron-body" id="inst-body">
           ${this._sub === 'empaque' ? this._renderEmpaque()
             : this._sub === 'rendimiento' ? this._renderRendimiento()
+            : this._sub === 'calendario' ? '<div id="inst-cal"></div>'
             : this._sub === 'reprocesos' ? '<div id="repro-wrap"></div>'
             : this._renderEnInstalacion()}
         </div>
@@ -118,6 +120,7 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     });
 
     wrap.querySelector('.inst-nov-btn')?.addEventListener('click', () => Novedades.open());
+    if (this._sub === 'calendario') this._mountCalendario(wrap);
     if (this._sub === 'reprocesos') Reprocesos.mount(el('repro-wrap'), { ops: [...this._ops, ...(App._data?.ops || [])] });
 
     this._bindEmpaque(wrap);
@@ -266,6 +269,51 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
     `).join('');
 
     return searchBar + blocks;
+  },
+
+  // ── 📅 Calendario: instalación y retoques de cada OP en un mes ──
+  // Usa las mismas fechas que el cronograma por proyecto. Las OPs que aún
+  // no tienen fecha de inicio ni días fijados no se dibujan (se listan abajo).
+  _calProgramada(op, row) {
+    return !!(row?.fecha_inicio_plan || op.inicioInstalacion || (row && (row.dias_estimados != null || row.dias_retoques != null)));
+  },
+
+  _mountCalendario(wrap) {
+    const root = wrap.querySelector('#inst-cal');
+    if (!root || typeof Calendario === 'undefined') return;
+    const PALETTE = ['#2e86c1', '#16a085', '#8e44ad', '#d35400', '#27ae60', '#c0392b', '#2c3e50', '#b7950b', '#7d3c98', '#117a65', '#a04000', '#1f618d'];
+    const projColor = {};
+    let pi = 0;
+    const events = [];
+    const sinProgramar = [];
+    for (const op of this._ops.filter(o => o.status === 'en instalacion' || o.status === 'completo')) {
+      const row = this._installRow(op.id);
+      if (!this._calProgramada(op, row)) { if (op.status !== 'completo') sinProgramar.push(op); continue; }
+      const proj = op.project || '(Sin proyecto)';
+      if (!projColor[proj]) projColor[proj] = PALETTE[pi++ % PALETTE.length];
+      const { start, finish, retStart, retFinish } = this._scheduleDates(op, row);
+      const who  = this._instaladoresFor(op.id);
+      const done = op.status === 'completo';
+      const base = `${proj}\n${op.noOp ? op.noOp + ' · ' : ''}${op.name}${who.length ? '\n👷 ' + who.join(', ') : ''}${done ? '\n✔ Completada' : ''}${op.enReproceso ? '\n⚠ Reproceso' : ''}`;
+      events.push({
+        start, end: finish, title: op.noOp || op.name, sub: op.noOp ? op.name : '',
+        search: `${proj} ${who.join(' ')}`, color: projColor[proj], faded: done,
+        tip: `${base}\nInstalación: ${this._fmtShort(start)} → ${this._fmtShort(finish)}`,
+      });
+      if (retFinish) events.push({
+        start: retStart, end: retFinish, title: `Retoques · ${op.noOp || op.name}`, sub: op.noOp ? op.name : '',
+        search: `${proj} ${who.join(' ')} retoques`, color: projColor[proj], dashed: true, faded: done,
+        tip: `${base}\nRetoques: ${this._fmtShort(retStart)} → ${this._fmtShort(retFinish)}`,
+      });
+    }
+    const n = sinProgramar.length;
+    Calendario.render(root, {
+      key:    'instalacion',
+      events,
+      legend: Object.entries(projColor).map(([label, color]) => ({ color, label })),
+      note:   (n ? `${n} OP${n !== 1 ? 's' : ''} en instalación sin programar (sin fecha de inicio ni días): ${sinProgramar.map(o => o.noOp || o.name).join(', ')}. ` : '')
+            + 'Cada color es un proyecto. Las barras con borde punteado son retoques; las desvanecidas, OPs completadas.',
+    });
   },
 
   // ── 📅 Cronograma proyectado (secuencial, tipo Gantt) ────────
