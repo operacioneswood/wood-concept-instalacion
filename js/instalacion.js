@@ -294,14 +294,15 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
       const { start, finish, retStart, retFinish } = this._scheduleDates(op, row);
       const who  = this._instaladoresFor(op.id);
       const done = op.status === 'completo';
+      const tag  = proj.split('/')[0].trim();   // solo el nombre del proyecto (lo que va antes del primer "/")
       const base = `${proj}\n${op.noOp ? op.noOp + ' · ' : ''}${op.name}${who.length ? '\n👷 ' + who.join(', ') : ''}${done ? '\n✔ Completada' : ''}${op.enReproceso ? '\n⚠ Reproceso' : ''}`;
       events.push({
-        start, end: finish, title: op.noOp || op.name, sub: op.noOp ? op.name : '',
+        start, end: finish, tag, title: op.noOp || op.name, sub: op.noOp ? op.name : '',
         search: `${proj} ${who.join(' ')}`, color: projColor[proj], faded: done,
         tip: `${base}\nInstalación: ${this._fmtShort(start)} → ${this._fmtShort(finish)}`,
       });
       if (retFinish) events.push({
-        start: retStart, end: retFinish, title: `Retoques · ${op.noOp || op.name}`, sub: op.noOp ? op.name : '',
+        start: retStart, end: retFinish, tag, title: `Retoques · ${op.noOp || op.name}`, sub: op.noOp ? op.name : '',
         search: `${proj} ${who.join(' ')} retoques`, color: projColor[proj], dashed: true, faded: done,
         tip: `${base}\nRetoques: ${this._fmtShort(retStart)} → ${this._fmtShort(retFinish)}`,
       });
