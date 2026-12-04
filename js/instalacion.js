@@ -100,7 +100,6 @@ this._ops = [...this._ops, ...backInPintura, ...enReproceso];
         <div class="cron-subtabs">
           <button class="cron-subtab ${this._sub === 'empaque' ? 'active' : ''}" data-sub="empaque">📦 Empaque (${this._ops.filter(o => o.status === 'empaque').length})</button>
           <button class="cron-subtab ${this._sub === 'instalacion' ? 'active' : ''}" data-sub="instalacion">🔧 En Instalación (${this._ops.filter(o => o.status === 'en instalacion').length})</button>
-          <button class="cron-subtab ${this._sub === 'calendario' ? 'active' : ''}" data-sub="calendario">📅 Calendario</button>
           <button class="cron-subtab ${this._sub === 'reprocesos' ? 'active' : ''}" data-sub="reprocesos">⚠ Reprocesos (<span data-repro-count>${Reprocesos.openCount()}</span>)</button>
           <button class="cron-subtab ${this._sub === 'rendimiento' ? 'active' : ''}" data-sub="rendimiento">📊 Rendimiento</button>
           <button class="btn-primary btn-sm inst-nov-btn" style="margin-left:auto;align-self:center" title="Resumen de las actualizaciones más recientes de los proyectos">🔔 Actualizaciones</button>
