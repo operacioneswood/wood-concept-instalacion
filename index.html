@@ -8,6 +8,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
+  <!-- Bitácora de Instalación (portal): estilos del motor, servidos desde wood-concept-reportes -->
+  <link rel="stylesheet" href="https://wood-concept-reportes.vercel.app/css/proyectos.css">
 </head>
 <body>
 
@@ -22,6 +24,7 @@
     <div class="nav-links">
       <button class="nav-btn active" data-tab="instalacion">Instalación</button>
       <button class="nav-btn" data-tab="cronograma">Cronograma Fábrica</button>
+      <button class="nav-btn" data-tab="bitacora" data-screen="proyectos">Bitácora</button>
     </div>
     <div class="nav-right">
       <span id="sync-status" class="sync-status"></span>
@@ -34,6 +37,10 @@
   <div class="app-body">
     <div id="tab-instalacion" class="tab-screen tab-active">
       <div id="instalacion-container"></div>
+    </div>
+    <!-- ══════════════ BITÁCORA DE INSTALACIÓN (portal) ══════════════ -->
+    <div id="tab-bitacora" class="tab-screen">
+      <div class="pv-wrap" id="pv-body"></div>
     </div>
     <div id="tab-cronograma" class="tab-screen">
       <div id="cronograma-container"></div>
@@ -74,9 +81,28 @@
   <script src="js/reprocesos.js"></script>
   <script src="js/instaladores.js"></script>
   <script src="js/clickup.js"></script>
+  <script src="js/portal_fuente.js"></script>
   <script src="js/calendario.js"></script>
   <script src="js/instalacion.js"></script>
   <script src="js/cronograma.js"></script>
   <script src="js/app.js"></script>
+
+  <!-- Bitácora de Instalación (portal): el mismo motor que Diseño, Ventas y Fábrica, cargado desde wood-concept-reportes -->
+  <script>
+    window.PV_BITACORA = 'instalacion';
+    window.PV_NOMBRE = 'Instalación';
+    window.PV_STORAGE_KEY = 'sb-portal-bitacora';   // sesión propia, para no chocar con el cliente de esta app
+    window.PV_NO_AUTOABRIR = true;                  // la pestaña se abre al tocarla
+  </script>
+  <script src="https://wood-concept-reportes.vercel.app/js/proyectos.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/simulador.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/filtros.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/vistas.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/ajustes.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/ficha.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/celdas.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/acciones.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/edicion.js"></script>
+  <script src="https://wood-concept-reportes.vercel.app/js/bit_instalacion.js"></script>
 </body>
 </html>
