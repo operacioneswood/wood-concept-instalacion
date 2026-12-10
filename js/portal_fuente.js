@@ -189,6 +189,7 @@
         fechaEmpaque: D(v.fecha_de_empaque), envioInstalacion: D(v.envio_para_instalacion), inicioInstalacion: D(v.inicio_de_instalacion),
         estatusInstalacion: estatus, instalador: opcion('instaladores', v.instaladores),
         envioFabrica: D(v.envio_a_fabrica), salidaFabrica: D(r.fecha_limite),
+        finInstalacion: v.fin_de_instalacion ? String(v.fin_de_instalacion).slice(0, 10) : null,   // "YYYY-MM-DD" (la tarjeta lo muestra como "Fin instalación")
       };
     };
 
@@ -319,6 +320,38 @@
       throw new Error('Fuente PORTAL: operación no soportada.');
     };
   }
+
+  // ── "Fin instalación" de la tarjeta: antes solo vivía en la tabla de Instalación (ClickUp no tiene ese campo).
+  //    Ahora es el campo FIN DE INSTALACIÓN del portal: se lee de ahí y se guarda ahí.
+  //    (instalacion.js se carga después de este archivo, por eso se parcha al terminar de cargar la página)
+  function parcharFin() {
+    if (typeof Instalacion === 'undefined' || Instalacion._pfFin) return;
+    Instalacion._pfFin = true;
+    const filaOriginal = Instalacion._installRow;
+    Instalacion._installRow = function (opId) {
+      const row = filaOriginal.call(this, opId);
+      const op = (this._ops || []).find(o => o.id === opId);
+      if (!op || op.finInstalacion === undefined) return row;
+      if (!row && !op.finInstalacion) return row;
+      return Object.assign({ op_id: opId }, row || {}, { fecha_fin: op.finInstalacion || null });
+    };
+    const fechaOriginal = Instalacion._setFecha;
+    Instalacion._setFecha = async function (opId, kind, iso) {
+      if (kind === 'fin') {
+        // primero el portal: en ítems reales el modo prueba lo bloquea antes de guardar nada
+        if (iso) {
+          const [y, m, d] = iso.split('-').map(Number);
+          await PlantaAPI.setField(opId, 'fin_de_instalacion', new Date(y, m - 1, d, 12).getTime());
+        } else {
+          await PlantaAPI.removeField(opId, 'fin_de_instalacion');
+        }
+        const op = (this._ops || []).find(o => o.id === opId);
+        if (op) op.finInstalacion = iso || null;
+      }
+      return fechaOriginal.call(this, opId, kind, iso);
+    };
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', parcharFin); else parcharFin();
 
   // ── Barrita de abajo: indica la fuente y ayuda con las prácticas ──
   const hoy = () => new Date().toISOString().slice(0, 10);
