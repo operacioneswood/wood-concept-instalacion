@@ -389,8 +389,10 @@
       for (const o of creadas) {
         const cur = await sb.from('items').select('valores').eq('id', o.id).single();
         const valores = Object.assign({}, (cur.data || {}).valores || {}, { envio_a_fabrica: new Date().toISOString(), fecha_de_empaque: new Date().toISOString() });
-        const w = await sb.from('items').update({ estado: 'empaque', valores }).eq('id', o.id).select('id');
-        if (w.error || !w.data || !w.data.length) fallos++;
+        // Dos pasos: al llenar "envío a fábrica" una regla del portal lo manda a "enviado a fábrica"; después se pasa a empaque
+        const w1 = await sb.from('items').update({ valores }).eq('id', o.id).select('id');
+        const w = await sb.from('items').update({ estado: 'empaque' }).eq('id', o.id).select('id');
+        if (w1.error || !w1.data || !w1.data.length || w.error || !w.data || !w.data.length) fallos++;
       }
       await sincronizar();
       alert('Listo: proyecto PRÁCTICA INSTALACIÓN ' + num + ' con ' + creadas.length + ' OPs en empaque.' + (fallos ? '\n' + fallos + ' OP(s) no pasaron a "empaque": cámbialas desde la pestaña Bitácora.' : ''));
