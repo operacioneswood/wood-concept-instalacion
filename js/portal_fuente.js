@@ -1,91 +1,101 @@
 // ─────────────────────────────────────────────────────────────
-// js/portal_fuente.js — Fuente de datos "PORTAL" para Instalación (interruptor)
+// js/portal_fuente.js — Instalación conectada con la Bitácora
 //
-// Instalación lee y guarda todo por medio de PlantaAPI (clickup.js). Este archivo, SOLO si
-// el interruptor está en "portal", cambia esas funciones para que lean y guarden en el
-// portal (tabla portal.items) en vez de ClickUp. Las pantallas no cambian: reciben las
-// OPs con la misma forma de siempre.
+// Instalación lee y guarda todo por medio de PlantaAPI (clickup.js). Este archivo decide por dónde:
 //
-//   Activar:    botón 🧪 de arriba (solo administradores) o abrir con ?fuente=portal
-//   Desactivar: el mismo botón, ?fuente=clickup, o "↩ ClickUp" de la barrita de abajo
+//   · Administrador con la sesión de la Bitácora iniciada → lee y guarda en la Bitácora.
+//     Lo que cambia ahí se copia a ClickUp.
+//   · Todos los demás → ClickUp, como siempre. Lo que se cambia en la Bitácora ya llega a
+//     ClickUp, así que ven lo mismo y nadie necesita cuenta todavía.
 //
-// En el portal el estado de la OP y el "estatus de instalación" son una sola cosa:
-//   empaque                                   → Empaque
-//   sin comenzar / en proceso / retoques /
-//   en reparación                             → En Instalación (con ese estatus)
-//   completado                                → completo
-//
-// MODO PRUEBA (mientras config.portal_oficial no sea true): solo se ven y se cambian
-// ÍTEMS DE PRÁCTICA (origen "portal"). Los reales vienen de ClickUp, y ClickUp sigue
-// mandando: nunca escriben dos sistemas al mismo tiempo.
-//
-// La sesión es la de la pestaña "Bitácora" (mismo motor del portal).
+// En los dos casos las pantallas reciben las OPs con la misma forma.
 // Va después de clickup.js y antes de app.js.
 // ─────────────────────────────────────────────────────────────
 (function () {
-  const LLAVE = 'wi_fuente';
-  const LLAVE_ADM = 'wi_es_admin';
-  const q = /[?&]fuente=(portal|clickup)\b/.exec(location.search);
-  try {
-    if (q && q[1] === 'portal') localStorage.setItem(LLAVE, 'portal');
-    else if (q) localStorage.removeItem(LLAVE);
-  } catch (e) { /* sin almacenamiento */ }
-  let activo = false;
-  try { activo = localStorage.getItem(LLAVE) === 'portal'; } catch (e) { /* nada */ }
+  if (typeof PlantaAPI === 'undefined') return;
 
-  const limpiarCaches = () => { try { localStorage.removeItem('wi_tasks_cache'); localStorage.removeItem('wi_tasks_cache_portal'); } catch (e) { /* nada */ } };
+  // ── ¿Por dónde se lee y se guarda? ──
+  const RECUERDO = 'wi_modo';
+  const LLAVE_PORTAL = 'wi_tasks_cache_portal';
+  const CU = {};
+  ['fetchOPs', 'setField', 'removeField', 'setDueDate', 'clearDueDate', 'setStatus', 'markComplete'].forEach(n => { if (PlantaAPI[n]) CU[n] = PlantaAPI[n]; });
+  const CU_LLAVE = PlantaAPI._CACHE_KEY, CU_TTL = PlantaAPI._CACHE_TTL;
+  const PO = {};                          // las mismas funciones, contra la Bitácora
+  const esUuid = x => /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(x || ''));   // los campos de ClickUp tienen id largo
+  let decision = null, fuente = null, escuchando = false;
+  try { if (localStorage.getItem(RECUERDO) === 'portal') PlantaAPI._CACHE_KEY = LLAVE_PORTAL; } catch (e) { /* nada */ }
 
-  // ── Botón 🧪 (solo administradores) ──
-  function botonFuente() {
-    const caja = document.querySelector('.nav-right');
-    if (!caja || document.getElementById('btn-fuente')) return;
-    const b = document.createElement('button');
-    b.className = 'btn-icon';
-    b.id = 'btn-fuente';
-    b.type = 'button';
-    b.textContent = '🧪';
-    b.title = activo ? 'Modo PORTAL (prueba) encendido. Toca para volver a ClickUp.' : 'Datos desde ClickUp. Toca para probar con el portal (solo ítems de práctica).';
-    b.style.display = 'none';
-    if (activo) { b.style.background = '#1f1a15'; b.style.color = '#fff'; b.style.borderColor = '#1f1a15'; }
-    try { if (localStorage.getItem(LLAVE_ADM) === '1') b.style.display = ''; } catch (e) { /* nada */ }
-    b.addEventListener('click', () => {
-      try { if (activo) localStorage.removeItem(LLAVE); else localStorage.setItem(LLAVE, 'portal'); } catch (e) { /* nada */ }
-      limpiarCaches();
-      location.href = location.pathname;
-    });
-    const r = caja.querySelector('#btn-refresh');
-    caja.insertBefore(b, r ? r.nextSibling : caja.firstChild);
+  async function decidir() {
+    try {
+      for (let i = 0; i < 40 && !(typeof VistaProyectos !== 'undefined' && VistaProyectos.sb); i++) await new Promise(r => setTimeout(r, 100));
+      const sb = typeof VistaProyectos !== 'undefined' ? VistaProyectos.sb : null;
+      if (!sb) return 'clickup';
+      if (!escuchando) {
+        escuchando = true;
+        sb.auth.onAuthStateChange(ev => {       // al entrar o salir, se vuelve a decidir
+          if (ev !== 'SIGNED_IN' && ev !== 'SIGNED_OUT') return;
+          setTimeout(async () => {
+            const antes = fuente;
+            decision = null;
+            const ahora = await modo();
+            if (antes && ahora !== antes) sincronizar();
+          }, 0);
+        });
+      }
+      const { data } = await sb.auth.getSession();
+      if (!data || !data.session) return 'clickup';
+      const r = await sb.from('usuarios').select('es_admin').eq('auth_id', data.session.user.id).maybeSingle();
+      return r.data && r.data.es_admin ? 'portal' : 'clickup';
+    } catch (e) { return 'clickup'; }
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', botonFuente); else botonFuente();
+  const modo = () => decision || (decision = decidir());
+  const enPortal = async () => (fuente || await modo()) === 'portal';
 
-  // Solo los administradores ven el botón. Si alguien que no lo es tiene el modo portal encendido, se apaga solo.
-  let consultandoAdm = false;
-  function decidirAdmin(esAdm) {
-    try { if (esAdm) localStorage.setItem(LLAVE_ADM, '1'); else localStorage.removeItem(LLAVE_ADM); } catch (e) { /* nada */ }
-    const b = document.getElementById('btn-fuente');
-    if (b) b.style.display = esAdm ? '' : 'none';
-    if (!esAdm && activo) {
-      try { localStorage.removeItem(LLAVE); } catch (e) { /* nada */ }
-      limpiarCaches();
-      location.href = location.pathname;
+  function marca(texto) {                 // etiqueta discreta: solo la ve quien está leyendo de la Bitácora
+    let b = document.getElementById('pf-marca');
+    if (!texto) { if (b) b.remove(); return; }
+    if (!document.body) return;
+    if (!b) {
+      b = document.createElement('div');
+      b.id = 'pf-marca';
+      b.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:9999;background:#1f1a15;color:#fff;border-radius:99px;padding:4px 12px;font:500 12px DM Sans,Inter,sans-serif;opacity:.85;pointer-events:none';
+      document.body.appendChild(b);
     }
+    b.textContent = texto;
   }
-  async function revisarAdmin() {
-    const V = typeof VistaProyectos !== 'undefined' ? VistaProyectos : null;
-    if (V && V.yo) { decidirAdmin(!!V.yo.es_admin); return true; }
-    if (V && V.session && V.sb && !consultandoAdm) {
-      consultandoAdm = true;
-      try {
-        const r = await V.sb.from('usuarios').select('es_admin').eq('auth_id', V.session.user.id).maybeSingle();
-        if (r && r.data) { decidirAdmin(!!r.data.es_admin); return true; }
-      } catch (e) { /* se vuelve a intentar */ }
-      consultandoAdm = false;
-    }
-    return false;
-  }
-  const relojAdm = setInterval(async () => { if (await revisarAdmin()) clearInterval(relojAdm); }, 2500);
 
-  if (!activo || typeof PlantaAPI === 'undefined') return;
+  function usar(f) {
+    fuente = f;
+    PlantaAPI._CACHE_KEY = f === 'portal' ? LLAVE_PORTAL : CU_LLAVE;
+    PlantaAPI._CACHE_TTL = f === 'portal' ? 60 * 1000 : CU_TTL;
+    try { localStorage.setItem(RECUERDO, f); } catch (e) { /* nada */ }
+    marca(f === 'portal' ? '🟢 Bitácora' : '');
+  }
+
+  PlantaAPI.fetchOPs = async function (opts) {
+    if (await modo() === 'portal') {
+      try { usar('portal'); return await leerPortal.call(this, opts); }
+      catch (e) {
+        console.warn('[Bitácora] no respondió, se lee ClickUp:', e.message);
+        usar('clickup');
+        marca('⚠ Leyendo ClickUp: la Bitácora no respondió');
+        return CU.fetchOPs.call(this, opts);
+      }
+    }
+    usar('clickup');
+    return CU.fetchOPs.call(this, opts);
+  };
+  // Los campos se mandan según de dónde vino su id; estados y fecha límite, según lo que se está leyendo
+  ['setField', 'removeField'].forEach(n => {
+    if (CU[n]) PlantaAPI[n] = function (id, clave, ...mas) {
+      return esUuid(clave) ? CU[n].call(PlantaAPI, id, clave, ...mas) : PO[n](id, clave, ...mas);
+    };
+  });
+  ['setDueDate', 'clearDueDate', 'setStatus', 'markComplete'].forEach(n => {
+    if (CU[n]) PlantaAPI[n] = async function (...a) {
+      return (await enPortal()) && PO[n] ? PO[n](...a) : CU[n].apply(PlantaAPI, a);
+    };
+  });
 
   const P = {
     sb: null,
@@ -98,14 +108,11 @@
     enganchado: false,
   };
 
-  // Caché propio (para no mezclar con el de ClickUp) y más corto
-  PlantaAPI._CACHE_KEY = 'wi_tasks_cache_portal';
-  PlantaAPI._CACHE_TTL = 60 * 1000;
 
   // Estado del portal (normalizado) → cómo lo ve la app
   const INSTALACION = new Set(['sin comenzar', 'en proceso', 'retoques', 'en reparacion']);   // "En Instalación" + estatus
   const FABRICA = {                                                                          // lo que sigue en fábrica (Cronograma)
-    'enviado a fabrica': 'fabrica', 'corte': 'corte', 'enchape': 'enchape', 'pendiente chapilla': 'pendiente chapilla',
+    'corte': 'corte', 'enchape': 'enchape', 'pendiente chapilla': 'pendiente chapilla',
     'en ebanisteria': 'en ebanisteria', 'en pintura': 'en pintura', 'reproceso': 'reproceso', 'pendiente por obra': 'pendiente por obra',
   };
 
@@ -155,7 +162,7 @@
   const nombreEstado = clave => { const e = P.estados.find(x => x.clave === clave); return (e ? e.nombre : String(clave || '')).toUpperCase(); };
 
   // ── Leer: el portal → la forma que Instalación espera ──────
-  PlantaAPI.fetchOPs = async function ({ force = false, onProgress } = {}) {
+  const leerPortal = async function ({ force = false, onProgress } = {}) {
     const prog = m => { if (onProgress) onProgress(m); };
     if (!force) {
       const c = this._getCache();
@@ -174,7 +181,7 @@
 
     P.origen = new Map();
     for (const it of filas.proyectos.concat(filas.ops)) P.origen.set(String(it.id), it.origen);
-    const visible = it => P.oficial || it.origen === 'portal';        // en modo prueba: solo ítems de práctica
+    const visible = it => it.origen !== 'portal' || !/PR[ÁA]CTICA/i.test(it.nombre || '');   // todo menos las prácticas viejas
 
     // Igual que con ClickUp: no se muestran las piezas de un proyecto ya cerrado ("proyecto terminado" / "cancelado")
     const proy = new Map(filas.proyectos.filter(visible).filter(p => !PROJECT_CLOSED_STATUSES.has(normStr(p.estado))).map(p => [p.id, p]));
@@ -219,7 +226,6 @@
     };
     this._setCache(result);
     P.ultima = Date.now();
-    pintarBarra();
     prog(installOps.length + ' OPs en empaque/instalación, ' + ops.length + ' en fábrica.');
     return result;
   };
@@ -235,25 +241,11 @@
     return sigue;
   }
 
-  // En modo prueba solo se cambian ítems de práctica: los de ClickUp los sigue manejando ClickUp
-  async function permitir(id) {
-    if (P.oficial) return;
-    let o = P.origen.get(String(id));
-    if (!o) {
-      const sb = await cliente();
-      const r = await sb.from('items').select('origen').eq('id', String(id)).maybeSingle();
-      o = r.data ? r.data.origen : null;
-    }
-    if (o !== 'portal') {
-      throw new Error('Modo prueba de la fuente PORTAL: este ítem es de ClickUp y no se cambia desde aquí. Usa un ítem de práctica.');
-    }
-  }
-
   async function actualizar(id, cambios) {
     const sb = await cliente();
     const r = await sb.from('items').update(cambios).eq('id', String(id)).select('id');
     if (r.error) throw new Error(r.error.message);
-    if (!r.data || !r.data.length) throw new Error('El portal no aceptó el cambio (¿tu usuario puede editar la bitácora de Instalación?).');
+    if (!r.data || !r.data.length) throw new Error('La Bitácora no aceptó el cambio (¿tu usuario puede editar ahí?).');
   }
 
   async function ponerValor(id, clave, valor) {
@@ -272,9 +264,8 @@
       || P.estados.find(x => (x.clickup_equivale || []).some(c => normStr(c) === n));
   }
 
-  PlantaAPI.setField = function (taskId, clave, value) {
+  PO.setField = function (taskId, clave, value) {
     return enCola(taskId, async () => {
-      await permitir(taskId);
       await meta();
       if (clave === '__estatus__') {                       // el "estatus de instalación" es el estado del portal
         const e = buscarEstado(value);
@@ -289,12 +280,11 @@
       return {};
     });
   };
-  PlantaAPI.removeField = function (taskId, clave) {
-    return enCola(taskId, async () => { await permitir(taskId); await ponerValor(taskId, clave, null); });
+  PO.removeField = function (taskId, clave) {
+    return enCola(taskId, async () => { await ponerValor(taskId, clave, null); });
   };
-  PlantaAPI.setStatus = function (taskId, nombre) {
+  PO.setStatus = function (taskId, nombre) {
     return enCola(taskId, async () => {
-      await permitir(taskId);
       await meta();
       const e = buscarEstado(nombre);
       if (!e) throw new Error('El portal no tiene el estado "' + nombre + '".');
@@ -305,7 +295,9 @@
 
   // ── Reprocesos: antes cambiaban el estado de la OP directo en ClickUp; ahora lo hacen en el portal ──
   if (typeof Reprocesos !== 'undefined') {
+    const cuClickUp = Reprocesos._cu;
     Reprocesos._cu = async function (metodo, path, cuerpo) {
+      if (!(await enPortal())) return cuClickUp.call(this, metodo, path, cuerpo);
       await meta();
       if (/^list\//.test(path)) return { statuses: P.estados.map(e => ({ status: String(e.nombre).toLowerCase() })) };
       const m = /^task\/([^/?]+)/.exec(path);
@@ -337,7 +329,7 @@
     };
     const fechaOriginal = Instalacion._setFecha;
     Instalacion._setFecha = async function (opId, kind, iso) {
-      if (kind === 'fin') {
+      if (kind === 'fin' && ((this._ops || []).find(o => o.id === opId) || {}).finInstalacion !== undefined) {
         // primero el portal: en ítems reales el modo prueba lo bloquea antes de guardar nada
         if (iso) {
           const [y, m, d] = iso.split('-').map(Number);
@@ -352,31 +344,6 @@
     };
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', parcharFin); else parcharFin();
-
-  // ── Barrita de abajo: indica la fuente y ayuda con las prácticas ──
-  const hoy = () => new Date().toISOString().slice(0, 10);
-
-  function pintarBarra() {
-    let b = document.getElementById('pf-barra');
-    if (!b) {
-      b = document.createElement('div');
-      b.id = 'pf-barra';
-      b.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:9999;background:#1f1a15;color:#fff;border-radius:12px;padding:8px 12px;font:500 12px DM Sans,Inter,sans-serif;display:flex;gap:8px;align-items:center;flex-wrap:wrap;box-shadow:0 6px 20px rgba(0,0,0,.25);max-width:92vw';
-      document.body.appendChild(b);
-      b.addEventListener('click', e => {
-        const a = e.target.closest('[data-pf]');
-        if (!a) return;
-        if (a.dataset.pf === 'clickup') { limpiarCaches(); try { localStorage.removeItem(LLAVE); } catch (x) { /* nada */ } location.href = location.pathname; }
-        else if (a.dataset.pf === 'crear') crearPractica(a);
-        else if (a.dataset.pf === 'borrar') borrarPracticas(a);
-      });
-    }
-    const btn = 'background:#fff1;border:1px solid #fff4;color:#fff;border-radius:8px;padding:3px 9px;cursor:pointer;font:inherit';
-    b.innerHTML = '<span>' + (P.oficial ? '🟢 Fuente: PORTAL' : '🧪 Fuente: PORTAL · prueba (solo ítems de práctica)') + '</span>'
-      + (P.oficial ? '' : '<button style="' + btn + '" data-pf="crear">＋ Crear práctica</button><button style="' + btn + '" data-pf="borrar">🗑 Borrar prácticas</button>')
-      + '<button style="' + btn + '" data-pf="clickup">↩ ClickUp</button>';
-  }
-  document.addEventListener('DOMContentLoaded', pintarBarra);
 
   // Si la app ya estaba refrescando, se espera a que termine y se vuelve a refrescar (si no, quedaría con datos viejos)
   const sincronizar = async () => {
@@ -398,70 +365,9 @@
       sincronizar();
     }, falta);
   }
-  window.addEventListener('pv-cambio', lecturaViva);
+  window.addEventListener('pv-cambio', () => { if (fuente === 'portal') lecturaViva(); });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && Date.now() - (P.ultima || 0) > 20000) lecturaViva();
+    if (fuente === 'portal' && !document.hidden && Date.now() - (P.ultima || 0) > 20000) lecturaViva();
   });
 
-  // Crea 1 proyecto de práctica con 3 OPs ya en "empaque"
-  async function crearPractica(btn) {
-    const txt = btn.textContent;
-    btn.disabled = true; btn.textContent = 'Creando…';
-    try {
-      const sb = await meta();
-      const num = '9' + String(Date.now()).slice(-4);
-      const payload = {
-        proyecto: { nombre: 'PRÁCTICA INSTALACIÓN ' + num, descripcion: 'Ítems de práctica para probar Instalación con el portal. Se pueden borrar.', prioridad: null, valores: {} },
-        cotizacion: { numero: num, fecha: hoy() },
-        ops: ['MUEBLE DE PRÁCTICA A', 'MUEBLE DE PRÁCTICA B', 'MUEBLE DE PRÁCTICA C'].map((n, i) => ({ no_op: num + '-0' + (i + 1), nombre: n, nivel: 2, acabado: 'PRÁCTICA' })),
-      };
-      const r = await sb.rpc('crear_desde_cotizacion', { p: payload });
-      if (r.error) throw new Error(r.error.message);
-      const creadas = (r.data && r.data.ops) || [];
-      let fallos = 0;
-      for (const o of creadas) {
-        const cur = await sb.from('items').select('valores').eq('id', o.id).single();
-        const valores = Object.assign({}, (cur.data || {}).valores || {}, { envio_a_fabrica: new Date().toISOString(), fecha_de_empaque: new Date().toISOString() });
-        // Dos pasos: al llenar "envío a fábrica" una regla del portal lo manda a "enviado a fábrica"; después se pasa a empaque
-        const w1 = await sb.from('items').update({ valores }).eq('id', o.id).select('id');
-        const w = await sb.from('items').update({ estado: 'empaque' }).eq('id', o.id).select('id');
-        if (w1.error || !w1.data || !w1.data.length || w.error || !w.data || !w.data.length) fallos++;
-      }
-      await sincronizar();
-      alert('Listo: proyecto PRÁCTICA INSTALACIÓN ' + num + ' con ' + creadas.length + ' OPs en empaque.' + (fallos ? '\n' + fallos + ' OP(s) no pasaron a "empaque": cámbialas desde la pestaña Bitácora.' : ''));
-    } catch (e) {
-      alert('No se pudo crear la práctica: ' + e.message);
-    } finally { btn.disabled = false; btn.textContent = txt; }
-  }
-
-  // Borra los proyectos de práctica de Instalación y lo que la app guardó de ellos en sus tablas propias
-  async function borrarPracticas(btn) {
-    const txt = btn.textContent;
-    btn.disabled = true; btn.textContent = 'Buscando…';
-    try {
-      const sb = await meta();
-      if (typeof DB === 'undefined' || !DB._sb) throw new Error('La app todavía no terminó de cargar.');
-      const r = await sb.from('items').select('id, nombre').eq('tipo', 'proyecto').eq('origen', 'portal').like('nombre', 'PRÁCTICA INSTALACIÓN%');
-      if (r.error) throw new Error(r.error.message);
-      const proys = r.data || [];
-      if (!proys.length) { alert('No hay proyectos de práctica de Instalación.'); return; }
-      if (!confirm('Se borrarán ' + proys.length + ' proyecto(s) de práctica con sus OPs, y lo que Instalación guardó de ellas (instaladores, bitácora, fechas…). No toca nada real.\n\n¿Continuar?')) return;
-      btn.textContent = 'Borrando…';
-      for (const p of proys) {
-        const o = await sb.from('items').select('id').eq('padre_id', p.id);
-        const ids = (o.data || []).map(x => x.id);
-        if (ids.length) {
-          for (const t of ['asignaciones', 'bitacora_instalacion', 'instalacion_ops', 'reprocesos']) {
-            try { await DB._sb.from(t).delete().in('op_id', ids); } catch (e) { /* esa tabla no usa op_id: se sigue */ }
-          }
-        }
-        const d = await sb.rpc('borrar_item', { p_id: p.id });
-        if (d.error) throw new Error(d.error.message);
-      }
-      await sincronizar();
-      alert('Prácticas borradas.');
-    } catch (e) {
-      alert('No se pudo borrar: ' + e.message);
-    } finally { btn.disabled = false; btn.textContent = txt; }
-  }
 })();
