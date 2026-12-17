@@ -5,10 +5,11 @@
 //
 //   · Administrador con la sesión de la Bitácora iniciada → lee y guarda en la Bitácora.
 //     Lo que cambia ahí se copia a ClickUp.
-//   · Todos los demás → ClickUp, como siempre. Lo que se cambia en la Bitácora ya llega a
-//     ClickUp, así que ven lo mismo y nadie necesita cuenta todavía.
+//   · Todos los demás, antes del cambio → ClickUp, como siempre.
+//   · Todos los demás, con "Sistema oficial" prendido → la Bitácora, sin cuenta, por las
+//     funciones públicas instalacion_leer / instalacion_guardar (SQL 45).
 //
-// En los dos casos las pantallas reciben las OPs con la misma forma.
+// En todos los casos las pantallas reciben las OPs con la misma forma.
 // Va después de clickup.js y antes de app.js.
 // ─────────────────────────────────────────────────────────────
 (function () {
@@ -23,13 +24,48 @@
   const PO = {};                          // las mismas funciones, contra la Bitácora
   const esUuid = x => /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(x || ''));   // los campos de ClickUp tienen id largo
   let decision = null, fuente = null, escuchando = false;
-  try { if (localStorage.getItem(RECUERDO) === 'portal') PlantaAPI._CACHE_KEY = LLAVE_PORTAL; } catch (e) { /* nada */ }
+  try { if (['portal', 'abierto'].includes(localStorage.getItem(RECUERDO))) PlantaAPI._CACHE_KEY = LLAVE_PORTAL; } catch (e) { /* nada */ }
+
+  // ── Con "Sistema oficial" prendido: se lee y se guarda en la Bitácora también sin cuenta ──
+  const OFICIAL = 'wi_oficial';
+  const oficialRecordado = () => { try { return localStorage.getItem(OFICIAL) === '1'; } catch (e) { return false; } };
+  const recordar = v => { try { localStorage.setItem(OFICIAL, v ? '1' : '0'); } catch (e) { /* nada */ } };
+  const publico = () => {
+    const c = (typeof DB !== 'undefined' && DB._sb) || (typeof VistaProyectos !== 'undefined' && VistaProyectos.sb) || null;
+    return c ? c.schema('public') : null;
+  };
+  async function esOficial() {
+    for (let i = 0; i < 30 && !publico(); i++) await new Promise(r => setTimeout(r, 100));
+    try {
+      const c = publico();
+      const r = c ? await c.rpc('instalacion_oficial') : null;
+      if (r && !r.error) { recordar(r.data === true); return r.data === true; }
+    } catch (e) { /* sin red: vale lo último que se supo */ }
+    return oficialRecordado();
+  }
+  async function leerAbierto() {
+    const c = publico();
+    if (!c) throw new Error('No cargó la conexión con la Bitácora. Recarga la página.');
+    const r = await c.rpc('instalacion_leer');
+    if (r.error) throw new Error(r.error.message);
+    if (!r.data || !r.data.oficial) { recordar(false); decision = null; throw new Error('La Bitácora cambió de modo. Recarga la página.'); }
+    P.estados = r.data.estados || [];
+    P.campos = new Map((r.data.campos || []).map(x => [x.clave, x]));
+    return r.data;
+  }
+  async function guardarAbierto(id, que, valor) {
+    const r = await publico().rpc('instalacion_guardar', {
+      p_id: String(id), p_que: que, p_valor: valor === null || valor === undefined || valor === '' ? null : String(valor),
+    });
+    if (r.error) throw new Error(r.error.message);
+    return r.data;
+  }
 
   async function decidir() {
     try {
       for (let i = 0; i < 40 && !(typeof VistaProyectos !== 'undefined' && VistaProyectos.sb); i++) await new Promise(r => setTimeout(r, 100));
       const sb = typeof VistaProyectos !== 'undefined' ? VistaProyectos.sb : null;
-      if (!sb) return 'clickup';
+      if (!sb) return (await esOficial()) ? 'abierto' : 'clickup';
       if (!escuchando) {
         escuchando = true;
         sb.auth.onAuthStateChange(ev => {       // al entrar o salir, se vuelve a decidir
@@ -43,13 +79,15 @@
         });
       }
       const { data } = await sb.auth.getSession();
-      if (!data || !data.session) return 'clickup';
-      const r = await sb.from('usuarios').select('es_admin').eq('auth_id', data.session.user.id).maybeSingle();
-      return r.data && r.data.es_admin ? 'portal' : 'clickup';
-    } catch (e) { return 'clickup'; }
+      if (data && data.session) {
+        const r = await sb.from('usuarios').select('es_admin').eq('auth_id', data.session.user.id).maybeSingle();
+        if (r.data && r.data.es_admin) return 'portal';
+      }
+      return (await esOficial()) ? 'abierto' : 'clickup';
+    } catch (e) { return oficialRecordado() ? 'abierto' : 'clickup'; }
   }
   const modo = () => decision || (decision = decidir());
-  const enPortal = async () => (fuente || await modo()) === 'portal';
+  const enPortal = async () => (fuente || await modo()) !== 'clickup';
 
   function marca(texto) {                 // etiqueta discreta: solo la ve quien está leyendo de la Bitácora
     let b = document.getElementById('pf-marca');
@@ -66,16 +104,18 @@
 
   function usar(f) {
     fuente = f;
-    PlantaAPI._CACHE_KEY = f === 'portal' ? LLAVE_PORTAL : CU_LLAVE;
-    PlantaAPI._CACHE_TTL = f === 'portal' ? 60 * 1000 : CU_TTL;
+    PlantaAPI._CACHE_KEY = f !== 'clickup' ? LLAVE_PORTAL : CU_LLAVE;
+    PlantaAPI._CACHE_TTL = f !== 'clickup' ? 60 * 1000 : CU_TTL;
     try { localStorage.setItem(RECUERDO, f); } catch (e) { /* nada */ }
     marca(f === 'portal' ? '🟢 Bitácora' : '');
   }
 
   PlantaAPI.fetchOPs = async function (opts) {
-    if (await modo() === 'portal') {
-      try { usar('portal'); return await leerPortal.call(this, opts); }
+    const m = await modo();
+    if (m !== 'clickup') {
+      try { usar(m); return await leerPortal.call(this, opts); }
       catch (e) {
+        if (m === 'abierto' || oficialRecordado()) throw e;   // ya es oficial: no se muestran datos viejos de ClickUp
         console.warn('[Bitácora] no respondió, se lee ClickUp:', e.message);
         usar('clickup');
         marca('⚠ Leyendo ClickUp: la Bitácora no respondió');
@@ -88,7 +128,9 @@
   // Los campos se mandan según de dónde vino su id; estados y fecha límite, según lo que se está leyendo
   ['setField', 'removeField'].forEach(n => {
     if (CU[n]) PlantaAPI[n] = function (id, clave, ...mas) {
-      return esUuid(clave) ? CU[n].call(PlantaAPI, id, clave, ...mas) : PO[n](id, clave, ...mas);
+      if (!esUuid(clave)) return PO[n](id, clave, ...mas);
+      if (oficialRecordado()) return Promise.reject(new Error('Esta página quedó abierta desde antes del cambio. Recárgala y vuelve a intentar.'));
+      return CU[n].call(PlantaAPI, id, clave, ...mas);
     };
   });
   ['setDueDate', 'clearDueDate', 'setStatus', 'markComplete'].forEach(n => {
@@ -137,6 +179,7 @@
   }
 
   async function meta() {
+    if (fuente === 'abierto') { if (!P.estados.length || !P.campos.size) await leerAbierto(); return null; }
     const sb = await cliente();
     if (!P.estados.length || !P.campos.size) {
       const [re, rc] = await Promise.all([
@@ -169,6 +212,9 @@
       if (c && c.fuente === 'portal' && Date.now() - c.timestamp < this._CACHE_TTL) { prog('⚡ Datos en caché'); return c; }
     }
     prog('Conectando con el portal...');
+    let filas;
+    if (fuente === 'abierto') { filas = await leerAbierto(); P.oficial = true; }
+    else {
     const sb = await meta();
     const [rv, rg] = await Promise.all([
       sb.rpc('vista_proyectos', { p_con_cerrados: true }),
@@ -176,7 +222,9 @@
     ]);
     if (rv.error) throw new Error(rv.error.message);
     P.oficial = !!(rg.data && (rg.data.valor === true || rg.data.valor === 'true'));
-    const filas = rv.data || { proyectos: [], ops: [] };
+    recordar(P.oficial);
+    filas = rv.data || { proyectos: [], ops: [] };
+    }
     prog('Procesando ' + (filas.proyectos.length + filas.ops.length) + ' ítems...');
 
     P.origen = new Map();
@@ -270,24 +318,30 @@
       if (clave === '__estatus__') {                       // el "estatus de instalación" es el estado del portal
         const e = buscarEstado(value);
         if (!e) throw new Error('El portal no tiene el estado "' + value + '".');
+        if (fuente === 'abierto') { await guardarAbierto(taskId, 'estado', e.clave); return {}; }
         await actualizar(taskId, { estado: e.clave });
         return {};
       }
       const c = P.campos.get(clave);
       let v = value;
       if (c && c.tipo === 'fecha' && value !== null && value !== undefined && value !== '') v = new Date(Number(value)).toISOString();
+      if (fuente === 'abierto') { await guardarAbierto(taskId, clave, v); return {}; }
       await ponerValor(taskId, clave, v);
       return {};
     });
   };
   PO.removeField = function (taskId, clave) {
-    return enCola(taskId, async () => { await ponerValor(taskId, clave, null); });
+    return enCola(taskId, async () => {
+      if (fuente === 'abierto') { await guardarAbierto(taskId, clave, null); return; }
+      await ponerValor(taskId, clave, null);
+    });
   };
   PO.setStatus = function (taskId, nombre) {
     return enCola(taskId, async () => {
       await meta();
       const e = buscarEstado(nombre);
       if (!e) throw new Error('El portal no tiene el estado "' + nombre + '".');
+      if (fuente === 'abierto') { await guardarAbierto(taskId, 'estado', e.clave); return {}; }
       await actualizar(taskId, { estado: e.clave });
       return {};
     });
@@ -304,6 +358,11 @@
       if (!m) throw new Error('Fuente PORTAL: esa consulta de ClickUp no existe aquí.');
       const id = decodeURIComponent(m[1]);
       if (metodo === 'GET') {
+        if (fuente === 'abierto') {
+          const o = ((await leerAbierto()).ops || []).find(x => String(x.id) === id);
+          if (!o) throw new Error('La Bitácora no tiene esa OP.');
+          return { status: { status: nombreEstado(o.estado).toLowerCase() }, list: { id: 'portal' } };
+        }
         const r = await P.sb.from('items').select('estado').eq('id', id).maybeSingle();
         if (r.error || !r.data) throw new Error('El portal no tiene esa OP.');
         return { status: { status: nombreEstado(r.data.estado).toLowerCase() }, list: { id: 'portal' } };
@@ -367,7 +426,16 @@
   }
   window.addEventListener('pv-cambio', () => { if (fuente === 'portal') lecturaViva(); });
   document.addEventListener('visibilitychange', () => {
-    if (fuente === 'portal' && !document.hidden && Date.now() - (P.ultima || 0) > 20000) lecturaViva();
+    if (fuente && fuente !== 'clickup' && !document.hidden && Date.now() - (P.ultima || 0) > 20000) lecturaViva();
   });
+  // Sin cuenta no llegan avisos en vivo: se vuelve a leer cada 90 s
+  setInterval(() => { if (fuente === 'abierto' && !document.hidden) lecturaViva(); }, 90 * 1000);
+  // Una página abierta desde antes del cambio se recarga sola cuando se prende "Sistema oficial"
+  setInterval(async () => {
+    if (fuente !== 'clickup' || document.hidden) return;
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    if (await esOficial()) location.reload();
+  }, 3 * 60 * 1000);
 
 })();
