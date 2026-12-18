@@ -43,7 +43,7 @@ const INSTALL_STATUS_DISPLAY = {
 const ESTATUS_INSTALACION_STAGES = [
   { id: 'SIN COMENZAR',   color: '#b5bcc2' },
   { id: 'EN PROCESO',     color: '#81B1FF' },
-  { id: 'EN REPARACIÓN',  color: '#e79163' },
+  { id: 'REPROCESO',      color: '#ffc53d' },
   { id: 'RETOQUES',       color: '#b14242' },
   { id: 'COMPLETADO',     color: '#2ecd6f' },
 ];
