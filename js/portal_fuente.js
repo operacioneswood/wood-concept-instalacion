@@ -152,7 +152,7 @@
 
 
   // Estado del portal (normalizado) → cómo lo ve la app
-  const INSTALACION = new Set(['sin comenzar', 'en proceso', 'retoques', 'en reparacion']);   // "En Instalación" + estatus
+  const INSTALACION = new Set(['sin comenzar', 'en proceso', 'retoques', 'reproceso']);   // "En Instalación" + estatus
   const FABRICA = {                                                                          // lo que sigue en fábrica (Cronograma)
     'corte': 'corte', 'enchape': 'enchape', 'pendiente chapilla': 'pendiente chapilla',
     'en ebanisteria': 'en ebanisteria', 'en pintura': 'en pintura', 'reproceso': 'reproceso', 'pendiente por obra': 'pendiente por obra',
@@ -254,7 +254,7 @@
       if (!p || !visible(r)) continue;
       const n = normStr(r.estado);
       if (n === 'empaque') installOps.push(parse(r, p, 'empaque', null));
-      else if (INSTALACION.has(n)) installOps.push(parse(r, p, 'en instalacion', nombreEstado(r.estado)));
+      else if (INSTALACION.has(n)) installOps.push(Object.assign(parse(r, p, 'en instalacion', nombreEstado(r.estado)), n === 'reproceso' ? { enReproceso: true } : {}));
       else if (n === 'completado') installOps.push(parse(r, p, 'completo', null));
       else if (FABRICA[n]) ops.push(parse(r, p, FABRICA[n], null));
     }
